@@ -8,6 +8,9 @@
   增量追加、鼠标滚轮和可暂停的自动追尾；可选 Markdown 渲染支持强调、斜体、粗体和一至四级标题。
 - `PromptBox`：单行 UTF-8 命令输入，支持光标移动、Home/End、Backspace/Delete、
   Ctrl-A/E/U/K/W、Enter 提交以及 Up/Down 命令历史导航。
+- `Table`：按列定义渲染表格，支持边框标题、表头、固定/弹性/可选列、垂直滚动与按格样式。
+- `Headless` 与嵌入式 `Runtime`：支持无 tty 测试、挂载外部 libuv 事件循环、帧率调度、
+  原生输入 watcher、多 VM 所有权保护以及 stdio 重定向与自动恢复。
 
 ## 架构
 
@@ -132,8 +135,63 @@ termbox.set_cursor(x, y)
 termbox.hide_cursor()
 termbox.poll(timeout_ms)
 termbox.present()
-termbox.shutdown()
+termbox.shutdown()                -- 同时停止 watcher、还原 stdio
+
+termbox.init("/dev/ttys003")      -- 可选：指定 tty 路径
+termbox.owner()                   -- "self" | "other" | nil：哪个 Lua state 持有终端
+termbox.watch_input()             -- 启动输入 watcher，返回通知管道的读端
+termbox.input_rearm()             -- 读空事件后调用
+termbox.unwatch_input()
+termbox.redirect_stdio(path)      -- 进程级：fd 1/2 追加写入文件
+termbox.restore_stdio()
 ```
+
+termbox 的全局状态在进程内只有一份。只有 `init` 成功的 Lua state 可以绘制、读事件和
+`shutdown`，其他 state 调用会报错；`width`、`wcwidth` 等只读函数不受限制。
+持有终端的 state 被 `lua_close`（例如 service.lua 的 service 被强制停止）或进程 `exit` 时，
+终端和 stdio 会自动恢复。
+
+## 嵌入到其他事件循环
+
+在已经有 libuv loop 的环境里（例如 service.lua 的 service），用 external 模式：
+
+```lua
+local terminal = Terminal.new({ redirect_stdio = "logs/app.log" })
+local runtime = Runtime.new(terminal, model, {
+    loop = "external",   -- 不调用 uv.run / uv.stop，默认不注册信号
+    max_fps = 30,        -- 外部消息再多，最多 30 帧/秒（默认 60）
+    on_exit = function (reason, err) end,  -- "quit" | "signal" | "error"，终端恢复后调用
+})
+runtime:start()
+runtime:dispatch({ type = "tick", ... })   -- 同一轮 loop 内的多次 dispatch 合并成一帧
+runtime:request_frame(50)                   -- 50ms 后强制重绘一次
+```
+
+model 可以实现 `next_frame(now_ms)`，返回下一帧的延迟（毫秒）或 `nil`，用于动画；
+不需要动画时进程完全空闲。`Terminal:present` 只提交与上一帧不同的格子，
+`canvas:to_text()` / `canvas:row_text(y)` 可以在测试里直接断言画面。
+设计与取舍见 [docs/embedding.md](docs/embedding.md)。
+
+## Table 和 Headless
+
+```lua
+local Table = require("tui.table")
+local t = Table.new({
+    columns = {
+        { key = "sym", title = "合约", flex = 1, min = 6 },
+        { key = "last", title = "最新", width = 9, align = "right", style = function(row) ... end },
+        { key = "bid", title = "买一", width = 9, align = "right", optional = true },
+    },
+    rows = rows, title = " SHFE ", title_right = " 20 ",
+})
+t:view(canvas, rect)          -- 宽度不够时去掉 optional 列；t:update(wheel/scroll 消息) 滚动
+```
+
+`tui.headless` 是不需要 tty 的 Terminal，可以直接交给 Runtime 驱动，用 `push`、`resize`
+注入事件，用 `text()`、`cell(x, y)`、`find()` 检查最后一帧，适合给应用写测试。
+
+`Terminal.new({ color_overrides = { [rgb] = { ["256"] = 22, normal = "green" } } })`
+可以按模式固定某个颜色的回退值。
 
 Binding 接收的是已经按当前输出模式编码的数值颜色属性。应用和 Widget
 应通过 `Canvas` 使用 RGB 颜色，由 `Terminal` 统一完成编码和降级。
@@ -264,10 +322,13 @@ tick 的事件读取。
 
 Runtime 默认不再用 16ms 定时器轮询输入，`opts.input` 控制读取方式：
 
-- `auto`（默认）：依次尝试 `poll`、`thread`，都不可用时退回 `timer`。
+- `auto`（默认）：依次尝试 `poll`、`watcher`、`thread`，都不可用时退回 `timer`。
 - `poll`：用 `uv.new_poll` 监听 `Terminal:fds()` 返回的 tty 和 resize 描述符。
   Linux 等 epoll 平台使用此模式。
-- `thread`：macOS 的 kqueue 无法监听 tty 设备，因此在 libuv 线程池中阻塞调用
+- `watcher`：C 侧线程只对 tty 和 resize 描述符做 `select(2)`，就绪后写一个管道，
+  Runtime 用 `uv.new_poll` 监听这个管道；读空事件后重新布防。不占 libuv 线程池，
+  也不新建 Lua VM。macOS 默认使用此模式，见 [docs/embedding.md](docs/embedding.md)。
+- `thread`：旧的 macOS 方案，保留用于兼容。macOS 的 kqueue 无法监听 tty 设备，因此在 libuv 线程池中阻塞调用
   `select(2)`，描述符就绪后回到主线程读取事件，再发起下一轮等待；退出时通过唤醒
   管道释放工作线程。该模式长期占用线程池中的一个线程（默认共 4 个），应用的
   `uv.fs_*` 等线程池操作可用线程相应减少，需要时可设置 `UV_THREADPOOL_SIZE`。
@@ -335,6 +396,13 @@ tests/colors.lua        color model and quantization tests
 tests/dependencies.lua  dependency diagnostic tests
 tests/layout.lua        layout allocation and validation tests
 tests/runtime.lua       runtime lifecycle and cleanup tests
+tests/embedding.lua     external loop, frame scheduling, watcher input
+tests/native.lua        binding on a real pty: ownership, watcher, stdio, restore
+tests/table.lua         Table layout, rendering and scrolling
+tests/headless.lua      headless terminal, color overrides, canvas reuse / fast path
+lib/tui/table.lua       Table widget
+lib/tui/headless.lua    terminal without a tty, for tests
+docs/embedding.md       embedding design (service.lua and other host loops)
 tests/terminal.lua      terminal adapter error handling tests
 tests/text.lua          UTF-8, event and canvas tests
 tests/markdown.lua      Markdown parser and styled TextBox tests
@@ -476,7 +544,7 @@ binding 和 Terminal 提供 Up/Down 键映射，向 Widget 发送
 
 ## 当前限制
 
-- 当前没有剪贴板、复杂布局和 ViewTable；鼠标只处理 TextBox 滚轮事件。
+- 当前没有剪贴板和复杂布局；鼠标只处理 TextBox / Table 的滚轮事件。
 - PromptBox 采用单行水平滚动：保留完整输入内容，只显示光标附近的可视窗口。
 - UTF-8 编辑以 codepoint 为单位，尚未支持完整 grapheme cluster；组合音标、ZWJ
   emoji 和部分变体选择符可能无法作为一个整体移动、删除或计算宽度。

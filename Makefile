@@ -48,6 +48,10 @@ test: ltermbox.so check-deps
 	$(LUAJIT) tests/layout.lua
 	$(LUAJIT) tests/terminal.lua
 	$(LUAJIT) tests/runtime.lua
+	$(LUAJIT) tests/embedding.lua
+	$(LUAJIT) tests/native.lua
+	$(LUAJIT) tests/table.lua
+	$(LUAJIT) tests/headless.lua
 	$(LUAJIT) tests/smoke.lua
 
 check:

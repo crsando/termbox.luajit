@@ -54,9 +54,33 @@ function Terminal.new(opts)
         has_truecolor = native.has_truecolor(),
         bright_attribute = native.ATTR_BRIGHT,
         black_attribute = native.ATTR_HI_BLACK,
+        overrides = opts.color_overrides,
     })
 
-    check_result("init", native.init(), 2)
+    -- Redirect before init: whatever the host logs from now on goes to the
+    -- file, not over the screen. Undone by shutdown (also on __gc / exit).
+    local created_redirect = false
+
+    if opts.redirect_stdio then
+        local redirected, detail = native.redirect_stdio(opts.redirect_stdio)
+
+        if not redirected then
+            error(detail, 2)
+        end
+
+        created_redirect = detail ~= false
+    end
+
+    local init_result = native.init(opts.tty)
+
+    if init_result ~= 0 then
+        if created_redirect then
+            native.restore_stdio()
+        end
+
+        error(native_error("init", init_result), 2)
+    end
+
     local mode_result = native.set_output_mode(colors.mode)
 
     if mode_result ~= 0 then
@@ -93,6 +117,7 @@ function Terminal.new(opts)
         color_mode = colors.mode,
         mouse_enabled = mouse_enabled,
         closed = false,
+        shadow = nil,
     }, Terminal)
 end
 
@@ -224,6 +249,11 @@ function Terminal:poll(timeout)
     while event do
         local message = Terminal.normalize_event(fold_alt(self, event))
 
+        if message and message.type == "resize" then
+            -- termbox reallocated and cleared its buffers
+            self.shadow = nil
+        end
+
         if message then
             return message
         end
@@ -256,42 +286,100 @@ function Terminal:wait_module()
     return "ltermbox"
 end
 
+-- Start the native input watcher (see docs/embedding.md). Returns a pipe
+-- descriptor that becomes readable when input or a resize is pending; after
+-- reading every event call rearm_input().
+function Terminal:watch_input()
+    if self.closed or not native.watch_input then
+        return nil, "terminal is closed"
+    end
+
+    return native.watch_input()
+end
+
+function Terminal:rearm_input()
+    return native.input_rearm()
+end
+
+function Terminal:unwatch_input()
+    if not self.closed then
+        native.unwatch_input()
+    end
+end
+
+-- Forget what was presented, so the next present() rewrites every cell.
+function Terminal:invalidate()
+    self.shadow = nil
+end
+
+local function new_shadow(width, height)
+    return { width = width, height = height, ch = {}, fg = {}, bg = {}, attr = {} }
+end
+
+-- Only cells that differ from the previous frame are handed to termbox: its
+-- back buffer keeps the rest unchanged between tb_present() calls.
 function Terminal:present(canvas)
-    check_result("clear", native.clear(), 2)
+    local width, height = canvas.width, canvas.height
+    local shadow = self.shadow
 
-    for y = 0, canvas.height - 1 do
-        for x = 0, canvas.width - 1 do
-            local cell = canvas.cells[y][x]
+    if not shadow or shadow.width ~= width or shadow.height ~= height then
+        check_result("clear", native.clear(), 2)
+        shadow = new_shadow(width, height)
+        self.shadow = shadow
+    end
 
-            if not cell.continuation then
-                check_result(
-                    "set cell",
-                    native.set_cell(
-                        x,
-                        y,
-                        cell.ch,
-                        self.colors:encode(cell.fg),
-                        self.colors:encode(cell.bg),
-                        cell.bold,
-                        cell.italic
-                    ),
-                    2
-                )
+    local colors = self.colors
+    local s_ch, s_fg, s_bg, s_attr = shadow.ch, shadow.fg, shadow.bg, shadow.attr
+    local set_cell = native.set_cell
+
+    for y = 0, height - 1 do
+        local row = canvas.cells[y]
+        local base = y * width
+
+        for x = 0, width - 1 do
+            local cell = row[x]
+            local i = base + x
+            local fg = colors:encode(cell.fg)
+            local bg = colors:encode(cell.bg)
+            local ch = cell.continuation and "" or cell.ch
+            local attr = (cell.bold and 1 or 0) + (cell.italic and 2 or 0)
+
+            if s_ch[i] ~= ch or s_fg[i] ~= fg or s_bg[i] ~= bg or s_attr[i] ~= attr then
+                s_ch[i], s_fg[i], s_bg[i], s_attr[i] = ch, fg, bg, attr
+                -- continuation cells are blanked like tb_clear() used to do;
+                -- termbox skips them when drawing the wide character before
+                local result = set_cell(x, y, ch == "" and " " or ch, fg, bg,
+                    cell.bold, cell.italic)
+
+                if result ~= 0 then
+                    self.shadow = nil
+                    check_result("set cell", result, 2)
+                end
             end
         end
     end
 
+    local cursor_result
+
     if canvas.cursor then
-        check_result(
-            "set cursor",
-            native.set_cursor(canvas.cursor.x, canvas.cursor.y),
-            2
-        )
+        cursor_result = native.set_cursor(canvas.cursor.x, canvas.cursor.y)
+        if cursor_result ~= 0 then
+            self.shadow = nil
+            check_result("set cursor", cursor_result, 2)
+        end
     else
-        check_result("hide cursor", native.hide_cursor(), 2)
+        cursor_result = native.hide_cursor()
+        if cursor_result ~= 0 then
+            self.shadow = nil
+            check_result("hide cursor", cursor_result, 2)
+        end
     end
 
-    check_result("present", native.present(), 2)
+    local present_result = native.present()
+    if present_result ~= 0 then
+        self.shadow = nil
+        check_result("present", present_result, 2)
+    end
 end
 
 function Terminal:close()

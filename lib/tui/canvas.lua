@@ -69,6 +69,26 @@ function Canvas.new(width, height)
     }, Canvas)
 end
 
+-- Blank every cell in place so the canvas can be drawn again without
+-- allocating a new one (Runtime reuses its canvas while the size is unchanged).
+function Canvas:reset()
+    local default = Color.default
+
+    for y = 0, self.height - 1 do
+        local row = self.cells[y]
+
+        for x = 0, self.width - 1 do
+            local cell = row[x]
+            cell.ch, cell.fg, cell.bg = " ", default, default
+            cell.bold, cell.italic, cell.width = nil, nil, nil
+            cell.continuation, cell.owner_x = nil, nil
+        end
+    end
+
+    self.cursor = nil
+    return self
+end
+
 function Canvas:clear_span(x, y)
     local cell = self.cells[y][x]
     local start_x = cell.owner_x or x
@@ -121,7 +141,58 @@ function Canvas:set(x, y, ch, style)
     return true
 end
 
+-- Printable ASCII only: one byte = one column, no UTF-8 decoding needed.
+local function plain_ascii(text)
+    return type(text) == "string" and not text:find("[^\32-\126]")
+end
+
+-- Fast path of Canvas:text for plain ASCII: same result, but the cells are
+-- written in place and the style is normalized once per call.
+function Canvas:ascii_text(x, y, text, style, max_width)
+    local limit = #text
+
+    if max_width and max_width < limit then
+        limit = math.max(0, max_width)
+    end
+
+    if self.width - x < limit then
+        limit = math.max(0, self.width - x)
+    end
+
+    if y < 0 or y >= self.height then
+        return limit
+    end
+
+    style = style or {}
+    local fg, bg = Color.normalize(style.fg), Color.normalize(style.bg)
+    local bold, italic = style.bold, style.italic
+    local row = self.cells[y]
+
+    for i = 1, limit do
+        local column = x + i - 1
+
+        if column >= 0 then
+            local cell = row[column]
+
+            if cell.continuation or (cell.width and cell.width > 1) then
+                self:clear_span(column, y)
+                cell = row[column]
+            end
+
+            cell.ch = text:sub(i, i)
+            cell.fg, cell.bg, cell.bold, cell.italic = fg, bg, bold, italic
+            cell.width = 1
+        end
+    end
+
+    return limit
+end
+
 function Canvas:text(x, y, text, style, max_width)
+    if plain_ascii(text) then
+        return self:ascii_text(x, y, text, style, max_width)
+    end
+
     local column = x
     local drawn_width = 0
 
@@ -191,6 +262,37 @@ function Canvas:box(rect, style)
         self:set(rect.x, y, border.vertical, style)
         self:set(rect.x + rect.width - 1, y, border.vertical, style)
     end
+end
+
+-- Text of row y; the continuation cells of wide characters are skipped, so
+-- the result reads like the terminal shows it. Handy for tests.
+function Canvas:row_text(y)
+    local row = self.cells[y]
+    local out = {}
+
+    if not row then
+        return nil
+    end
+
+    for x = 0, self.width - 1 do
+        local cell = row[x]
+
+        if not cell.continuation then
+            out[#out + 1] = cell.ch
+        end
+    end
+
+    return table.concat(out)
+end
+
+function Canvas:to_text()
+    local lines = {}
+
+    for y = 0, self.height - 1 do
+        lines[#lines + 1] = self:row_text(y)
+    end
+
+    return table.concat(lines, "\n")
 end
 
 function Canvas:cursor_at(x, y)

@@ -134,6 +134,23 @@ local present_ok, present_error = pcall(function()
 end)
 assert(not present_ok)
 assert(tostring(present_error):find("present failed (-10): write failed", 1, true))
+assert(terminal.shadow == nil, "shadow cleared when present() fails")
+
+-- Retry after failure rewrites cells instead of skipping them.
+native.present_result = 0
+calls.cell = nil
+terminal:present(canvas)
+assert(calls.cell ~= nil and calls.cell[3] == "x")
+
+-- If redirect_stdio reports an already-active redirection (created = false),
+-- an init failure must not call restore_stdio().
+calls.restore_stdio = 0
+native.redirect_stdio = function() return true, false end
+native.restore_stdio = function() calls.restore_stdio = calls.restore_stdio + 1; return true end
+native.init_result = -3
+assert(not pcall(Terminal.new, { redirect_stdio = "app.log" }))
+assert(calls.restore_stdio == 0, "must not restore pre-existing stdio redirection")
+native.init_result = 0
 
 -- Ignored events must not end the drain early.
 native.poll_queue = {

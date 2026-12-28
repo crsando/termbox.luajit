@@ -13,7 +13,34 @@ local function inner(rect)
 end
 
 local TextBox = {}
-TextBox.__index = TextBox
+
+function TextBox.__index(self, key)
+    if key == "text" then
+        local chunks = rawget(self, "_text_chunks")
+
+        if chunks then
+            local joined = table.concat(chunks, "\n")
+            rawset(self, "_text", joined)
+            rawset(self, "_text_chunks", nil)
+            return joined
+        end
+
+        return rawget(self, "_text")
+    end
+
+    return TextBox[key]
+end
+
+function TextBox.__newindex(self, key, value)
+    if key == "text" then
+        rawset(self, "_text", value)
+        rawset(self, "_text_chunks", nil)
+        rawset(self, "source_dirty", true)
+        return
+    end
+
+    rawset(self, key, value)
+end
 
 local default_markdown_theme = {
     normal = {},
@@ -137,7 +164,9 @@ function TextBox.new(opts)
     end
 
     return setmetatable({
-        text = opts.text or "",
+        _text = opts.text or "",
+        _text_chunks = nil,
+        source_dirty = true,
         scroll = 0,
         scroll_step = opts.scroll_step or 3,
         max_scroll = 0,
@@ -147,7 +176,6 @@ function TextBox.new(opts)
         wrap = wrap,
         tab_width = opts.tab_width or 4,
         markdown_theme = markdown_theme(opts.markdown_theme),
-        source_text = nil,
         paragraphs = nil,
         parsed_lines = nil,
         layout_width = nil,
@@ -159,8 +187,9 @@ end
 -- Rebuild the per-paragraph caches from self.text. Also runs when an
 -- application assigns self.text directly instead of sending set_text.
 function TextBox:reset_source()
-    self.source_text = self.text
-    self.paragraphs = split_lines(Text.sanitize(self.text, self.tab_width), {})
+    local full = self.text
+    self.source_dirty = false
+    self.paragraphs = split_lines(Text.sanitize(full, self.tab_width), {})
     self.parsed_lines = self.format == "markdown" and {} or nil
     self.layout_width = nil
     self.layout_lines = nil
@@ -168,7 +197,7 @@ function TextBox:reset_source()
 end
 
 function TextBox:sync_source()
-    if self.source_text ~= self.text then
+    if self.source_dirty then
         self:reset_source()
     end
 end
@@ -235,14 +264,22 @@ function TextBox:append(value)
 
     self:sync_source()
 
-    if self.text == "" then
-        self.text = value
+    local chunks = rawget(self, "_text_chunks")
+    local current = rawget(self, "_text")
+
+    if not chunks and current == "" then
+        rawset(self, "_text", value)
         self:reset_source()
         return
     end
 
-    self.text = self.text .. "\n" .. value
-    self.source_text = self.text
+    if not chunks then
+        chunks = { current }
+        rawset(self, "_text_chunks", chunks)
+        rawset(self, "_text", nil)
+    end
+
+    chunks[#chunks + 1] = value
     split_lines(Text.sanitize(value, self.tab_width), self.paragraphs)
 end
 
@@ -431,17 +468,29 @@ function PromptBox:delete_range(first, last)
     self.cursor = first
 end
 
+local function is_prompt_space(character)
+    return character.text == "\227\128\128" or character.text:match("^%s$") ~= nil
+end
+
+local function sanitize_prompt_text(value)
+    if not value:find("[%z\1-\31\127\194]") then
+        return value
+    end
+
+    return (Text.sanitize(value):gsub("\n", " "))
+end
+
 -- readline unix-word-rubout: skip whitespace left of the cursor, then the
 -- run of non-whitespace before it.
 function PromptBox:previous_word_start()
     local characters = Text.characters(self.value)
     local index = self.cursor
 
-    while index > 0 and characters[index].text:match("^%s$") do
+    while index > 0 and is_prompt_space(characters[index]) do
         index = index - 1
     end
 
-    while index > 0 and not characters[index].text:match("^%s$") do
+    while index > 0 and not is_prompt_space(characters[index]) do
         index = index - 1
     end
 
@@ -451,9 +500,10 @@ end
 function PromptBox:update(msg)
     if msg.type == "text" then
         self:leave_history()
-        local inserted_length = Text.length(msg.text)
+        local text = sanitize_prompt_text(msg.text)
+        local inserted_length = Text.length(text)
         self.value = Text.prefix(self.value, self.cursor)
-            .. msg.text
+            .. text
             .. Text.suffix(self.value, self.cursor + 1)
         self.cursor = self.cursor + inserted_length
         return true
@@ -618,5 +668,7 @@ end
 
 M.TextBox = TextBox
 M.PromptBox = PromptBox
+
+M.Table = require("tui.table")
 
 return M

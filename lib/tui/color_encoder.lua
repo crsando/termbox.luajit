@@ -31,6 +31,11 @@ local normal_palette = {
 
 local cube_levels = { 0, 95, 135, 175, 215, 255 }
 
+-- Colors at least this far from gray (max - min channel) keep their hue in
+-- 256-color mode: dark saturated colors are often nearer a gray step than any
+-- cube color, which turns e.g. a dark green highlight into plain gray.
+local CHROMATIC = 32
+
 local function env_value(env, name)
     if env then
         return env[name]
@@ -151,7 +156,9 @@ local function encode_256(color)
     local gray_color = Color.rgb(gray_level, gray_level, gray_level)
     local gray_distance = distance(red, green, blue, gray_color)
 
-    if gray_distance < cube_distance then
+    local chroma = math.max(red, green, blue) - math.min(red, green, blue)
+
+    if chroma < CHROMATIC and gray_distance < cube_distance then
         return 232 + gray_index
     end
 
@@ -193,13 +200,78 @@ function ColorEncoder.new(opts)
         has_truecolor = has_truecolor,
     })
 
-    return setmetatable({
+    local encoder = setmetatable({
         mode = mode,
         no_color = no_color,
         bright_attribute = opts.bright_attribute or 0x40000000,
         black_attribute = opts.black_attribute or 0x20000000,
         cache = {},
+        overrides = {},
     }, ColorEncoder)
+
+    if opts.overrides ~= nil then
+        if type(opts.overrides) ~= "table" then
+            error("color overrides must be a table", 2)
+        end
+
+        for color, map in pairs(opts.overrides) do
+            encoder:override(color, map)
+        end
+    end
+
+    return encoder
+end
+
+-- Pin what a color becomes in some modes, e.g.
+--   encoder:override(Color.rgb(14, 66, 30), { ["256"] = 22, normal = "green" })
+-- "256" takes a palette index 0-255; "normal" an ANSI color name (black ..
+-- bright_white); "truecolor" another RGB value. Other modes keep the
+-- automatic mapping.
+function ColorEncoder:override(color, map)
+    color = Color.normalize(color)
+
+    if color == Color.default then
+        error("the default color cannot be overridden", 2)
+    end
+
+    if type(map) ~= "table" then
+        error("color override must be a table of mode = value", 2)
+    end
+
+    local resolved = {}
+
+    for mode, value in pairs(map) do
+        if mode == "256" or mode == 256 then
+            if type(value) ~= "number" or value < 0 or value > 255 or value % 1 ~= 0 then
+                error("256-color override must be an index 0-255", 2)
+            end
+
+            resolved["256"] = value
+        elseif mode == "normal" then
+            local rgb = Color.named(value)
+            local found = false
+
+            for _, entry in ipairs(normal_palette) do
+                if entry.color == rgb then
+                    found = true
+                end
+            end
+
+            if not found then
+                error("normal-mode override must be an ANSI color name", 2)
+            end
+
+            resolved.normal = encode_normal(rgb, self.bright_attribute)
+        elseif mode == "truecolor" then
+            local rgb = Color.normalize(value)
+            resolved.truecolor = rgb == 0 and self.black_attribute or rgb
+        else
+            error("unknown color mode in override: " .. tostring(mode), 2)
+        end
+    end
+
+    self.overrides[color] = resolved
+    self.cache[color] = nil
 end
 
 function ColorEncoder:encode(value)
@@ -216,8 +288,11 @@ function ColorEncoder:encode(value)
     end
 
     local encoded
+    local pinned = self.overrides[color]
 
-    if self.mode == "truecolor" then
+    if pinned and pinned[self.mode] ~= nil then
+        encoded = pinned[self.mode]
+    elseif self.mode == "truecolor" then
         encoded = color == 0 and self.black_attribute or color
     elseif self.mode == "256" then
         encoded = encode_256(color)

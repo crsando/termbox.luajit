@@ -301,11 +301,21 @@ assert(not pcall(Widgets.TextBox.new, { wrap = "none" }))
 local plain_append = Widgets.TextBox.new()
 plain_append:update({ type = "append", text = "one" })
 plain_append:update({ type = "append", text = "two\nthree" })
+assert(plain_append.text == "one\ntwo\nthree")
 plain_append:view(Canvas.new(12, 6), { x = 0, y = 0, width = 12, height = 6 })
 assert(table.concat(plain_append.layout_lines, "|") == "one|two|three")
 plain_append.text = "reset"
+assert(plain_append.text == "reset")
 plain_append:view(Canvas.new(12, 6), { x = 0, y = 0, width = 12, height = 6 })
 assert(table.concat(plain_append.layout_lines, "|") == "reset")
+
+-- PromptBox strips control characters/newlines and Ctrl-W recognizes fullwidth space.
+local clean_prompt = Widgets.PromptBox.new()
+clean_prompt:update({ type = "text", text = "hi\nthere\r" })
+assert(clean_prompt.value == "hi there")
+clean_prompt:update({ type = "text", text = "\227\128\128word" })
+clean_prompt:update({ type = "key", code = "ctrl-w" })
+assert(clean_prompt.value == "hi there\227\128\128")
 
 -- Appending while scrolled up keeps the reading position.
 local reading = Widgets.TextBox.new({ follow_tail = true, text = "1\n2\n3\n4\n5" })
