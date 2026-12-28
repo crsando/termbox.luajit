@@ -22,25 +22,71 @@ local function check_result(operation, result, level)
     return result
 end
 
-local keys = {
-    [native.KEY_ARROW_UP] = "up",
-    [native.KEY_ARROW_DOWN] = "down",
-    [native.KEY_ARROW_LEFT] = "left",
-    [native.KEY_ARROW_RIGHT] = "right",
-    [native.KEY_BACKSPACE] = "backspace",
-    [native.KEY_BACKSPACE2] = "backspace",
-    [native.KEY_ENTER] = "enter",
-    [native.KEY_HOME] = "home",
-    [native.KEY_END] = "end",
-    [native.KEY_DELETE] = "delete",
-    [native.KEY_TAB] = "tab",
-    [native.KEY_ESC] = "escape",
-    [native.KEY_CTRL_A] = "ctrl-a",
-    [native.KEY_CTRL_E] = "ctrl-e",
-    [native.KEY_CTRL_K] = "ctrl-k",
-    [native.KEY_CTRL_U] = "ctrl-u",
-    [native.KEY_CTRL_W] = "ctrl-w",
-}
+local keys = {}
+
+local function register_keys(pairs_list)
+    for _, pair in ipairs(pairs_list) do
+        local key = native[pair[1]]
+
+        if key ~= nil then
+            keys[key] = pair[2]
+        end
+    end
+end
+
+register_keys({
+    { "KEY_ARROW_UP", "up" },
+    { "KEY_ARROW_DOWN", "down" },
+    { "KEY_ARROW_LEFT", "left" },
+    { "KEY_ARROW_RIGHT", "right" },
+    { "KEY_BACKSPACE", "backspace" },
+    { "KEY_BACKSPACE2", "backspace" },
+    { "KEY_ENTER", "enter" },
+    { "KEY_HOME", "home" },
+    { "KEY_END", "end" },
+    { "KEY_INSERT", "insert" },
+    { "KEY_DELETE", "delete" },
+    { "KEY_PGUP", "pageup" },
+    { "KEY_PGDN", "pagedown" },
+    { "KEY_TAB", "tab" },
+    { "KEY_BACK_TAB", "backtab" },
+    { "KEY_ESC", "escape" },
+    { "KEY_F1", "f1" },
+    { "KEY_F2", "f2" },
+    { "KEY_F3", "f3" },
+    { "KEY_F4", "f4" },
+    { "KEY_F5", "f5" },
+    { "KEY_F6", "f6" },
+    { "KEY_F7", "f7" },
+    { "KEY_F8", "f8" },
+    { "KEY_F9", "f9" },
+    { "KEY_F10", "f10" },
+    { "KEY_F11", "f11" },
+    { "KEY_F12", "f12" },
+    { "KEY_CTRL_A", "ctrl-a" },
+    { "KEY_CTRL_B", "ctrl-b" },
+    { "KEY_CTRL_C", "ctrl-c" },
+    { "KEY_CTRL_D", "ctrl-d" },
+    { "KEY_CTRL_E", "ctrl-e" },
+    { "KEY_CTRL_F", "ctrl-f" },
+    { "KEY_CTRL_G", "ctrl-g" },
+    { "KEY_CTRL_J", "ctrl-j" },
+    { "KEY_CTRL_K", "ctrl-k" },
+    { "KEY_CTRL_L", "ctrl-l" },
+    { "KEY_CTRL_N", "ctrl-n" },
+    { "KEY_CTRL_O", "ctrl-o" },
+    { "KEY_CTRL_P", "ctrl-p" },
+    { "KEY_CTRL_Q", "ctrl-q" },
+    { "KEY_CTRL_R", "ctrl-r" },
+    { "KEY_CTRL_S", "ctrl-s" },
+    { "KEY_CTRL_T", "ctrl-t" },
+    { "KEY_CTRL_U", "ctrl-u" },
+    { "KEY_CTRL_V", "ctrl-v" },
+    { "KEY_CTRL_W", "ctrl-w" },
+    { "KEY_CTRL_X", "ctrl-x" },
+    { "KEY_CTRL_Y", "ctrl-y" },
+    { "KEY_CTRL_Z", "ctrl-z" },
+})
 
 local function has_alt(event)
     return bit.band(event.mod or 0, native.MOD_ALT) ~= 0

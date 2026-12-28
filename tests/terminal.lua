@@ -17,12 +17,21 @@ local native = {
     KEY_MOUSE_WHEEL_DOWN = 109,
     KEY_HOME = 110,
     KEY_END = 111,
+    KEY_INSERT = 113,
     KEY_DELETE = 112,
+    KEY_PGUP = 114,
+    KEY_PGDN = 115,
     KEY_TAB = 9,
+    KEY_BACK_TAB = 116,
     KEY_ESC = 27,
+    KEY_F1 = 120,
+    KEY_F12 = 131,
     KEY_CTRL_A = 1,
+    KEY_CTRL_C = 3,
     KEY_CTRL_E = 5,
     KEY_CTRL_K = 11,
+    KEY_CTRL_L = 12,
+    KEY_CTRL_R = 18,
     KEY_CTRL_U = 21,
     KEY_CTRL_W = 23,
     MOD_ALT = 1,
@@ -188,8 +197,17 @@ assert(Terminal.normalize_event({ type = "key", key = 0, ch = 0x78, mod = 1 }).c
 assert(Terminal.normalize_event({ type = "key", key = 110, ch = 0, mod = 0 }).code == "home")
 assert(Terminal.normalize_event({ type = "key", key = 111, ch = 0, mod = 0 }).code == "end")
 assert(Terminal.normalize_event({ type = "key", key = 112, ch = 0, mod = 0 }).code == "delete")
+assert(Terminal.normalize_event({ type = "key", key = 113, ch = 0, mod = 0 }).code == "insert")
+assert(Terminal.normalize_event({ type = "key", key = 114, ch = 0, mod = 0 }).code == "pageup")
+assert(Terminal.normalize_event({ type = "key", key = 115, ch = 0, mod = 0 }).code == "pagedown")
+assert(Terminal.normalize_event({ type = "key", key = 116, ch = 0, mod = 0 }).code == "backtab")
+assert(Terminal.normalize_event({ type = "key", key = 120, ch = 0, mod = 0 }).code == "f1")
+assert(Terminal.normalize_event({ type = "key", key = 131, ch = 0, mod = 0 }).code == "f12")
+assert(Terminal.normalize_event({ type = "key", key = 12, ch = 0, mod = 2 }).code == "ctrl-l")
+assert(Terminal.normalize_event({ type = "key", key = 18, ch = 0, mod = 2 }).code == "ctrl-r")
 assert(Terminal.normalize_event({ type = "key", key = 21, ch = 0, mod = 2 }).code == "ctrl-u")
 assert(Terminal.normalize_event({ type = "key", key = 23, ch = 0, mod = 2 }).code == "ctrl-w")
+assert(Terminal.normalize_event({ type = "key", key = 114, ch = 0, mod = 1 }).code == "alt-pageup")
 
 terminal:close()
 terminal:close()

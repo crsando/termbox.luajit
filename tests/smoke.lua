@@ -326,4 +326,34 @@ reading:update({ type = "append", text = "6" })
 reading:view(Canvas.new(6, 4), reading_rect)
 assert(reading.scroll == 1 and not reading.at_tail)
 
+-- Single-line PromptBox with custom style, prompt_style, placeholder, and clear().
+local bar = Widgets.PromptBox.new({
+    prompt = "> ",
+    padding_x = 1,
+    padding_y = 0,
+    style = { fg = Color.white, bg = Color.blue },
+    prompt_style = { fg = Color.yellow, bold = true },
+    placeholder = "type command",
+    placeholder_style = { fg = Color.bright_black },
+})
+local bar_canvas = Canvas.new(20, 1)
+bar:view(bar_canvas, { x = 0, y = 0, width = 20, height = 1 })
+assert(bar_canvas.cells[0][1].ch == ">" and bar_canvas.cells[0][1].fg == Color.yellow and bar_canvas.cells[0][1].bold)
+assert(bar_canvas.cells[0][1].bg == Color.blue)
+assert(bar_canvas:row_text(0):find("type command", 1, true))
+assert(bar_canvas.cells[0][3].fg == Color.bright_black)
+assert(bar_canvas.cursor and bar_canvas.cursor.x == 3 and bar_canvas.cursor.y == 0)
+
+bar:update({ type = "text", text = "buy" })
+local bar_typed = Canvas.new(20, 1)
+bar:view(bar_typed, { x = 0, y = 0, width = 20, height = 1 })
+assert(bar_typed:row_text(0):find("> buy", 1, true))
+assert(not bar_typed:row_text(0):find("type command", 1, true))
+assert(bar_typed.cells[0][3].fg == Color.white)
+assert(bar_typed.cursor and bar_typed.cursor.x == 6 and bar_typed.cursor.y == 0)
+
+bar:clear()
+assert(bar.value == "" and bar.cursor == 0 and bar.scroll == 0)
+assert(not pcall(Widgets.PromptBox.new, { padding_y = -1 }))
+
 print("smoke: ok")

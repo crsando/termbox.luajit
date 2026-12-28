@@ -149,4 +149,51 @@ do
     eq(dc:row_text(0), "a b      12")
 end
 
+-- view(canvas, rect, ctx), empty_text, and pageup/pagedown
+do
+    local t = Table.new({
+        columns = {
+            {
+                key = "sym",
+                title = "合约",
+                flex = 1,
+                min = 6,
+                text = function(row, _, ctx)
+                    return row.sym .. (ctx and ctx.tag or "")
+                end,
+                style = function(_, _, ctx)
+                    return ctx and ctx.flash and { bg = Color.red } or nil
+                end,
+            },
+        },
+        rows = { { sym = "rb2605" } },
+        row_style = function(_, _, ctx)
+            return ctx and ctx.bold and { bold = true } or nil
+        end,
+        empty_text = "暂无数据",
+        empty_style = { fg = Color.yellow },
+    })
+
+    local c = Canvas.new(20, 5)
+    t:view(c, { x = 0, y = 0, width = 20, height = 5 }, { tag = "!", flash = true, bold = true })
+    assert(c:row_text(2):find("rb2605!", 1, true), c:row_text(2))
+    eq(c.cells[2][2].bg, Color.red, "ctx reaches column style")
+    eq(c.cells[2][2].bold, true, "ctx reaches row_style")
+
+    t:set_rows({})
+    local ec = Canvas.new(20, 6)
+    t:view(ec, { x = 0, y = 0, width = 20, height = 6 })
+    assert(ec:to_text():find("暂无数据", 1, true), "empty_text rendered")
+
+    local many = {}
+    for i = 1, 15 do many[i] = { sym = "s" .. i } end
+    t:set_rows(many)
+    t:view(Canvas.new(20, 7), { x = 0, y = 0, width = 20, height = 7 })
+    eq(t.visible_rows, 4)
+    t:update({ type = "key", code = "pagedown" })
+    eq(t.scroll, 3, "pagedown steps by visible_rows - 1")
+    t:update({ type = "key", code = "pageup" })
+    eq(t.scroll, 0, "pageup steps back")
+end
+
 print("table: ok")

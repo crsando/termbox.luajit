@@ -108,6 +108,8 @@ function Table.new(opts)
         border_style = opts.border_style or {},
         title_style = opts.title_style or {},
         row_style = opts.row_style,
+        empty_text = opts.empty_text,
+        empty_style = opts.empty_style,
         wheel_step = wheel_step,
         scroll = 0,
         visible_rows = nil, -- viewport height of the last view()
@@ -131,7 +133,7 @@ function Table:max_scroll()
     return math.max(0, #self.rows - (self.visible_rows or #self.rows))
 end
 
--- Wheel messages and { type = "scroll", delta = n }.
+-- Wheel messages, { type = "scroll", delta = n }, and pageup/pagedown keys.
 function Table:update(msg)
     if msg.type == "mouse" then
         if msg.action == "wheel_up" then
@@ -141,6 +143,14 @@ function Table:update(msg)
         end
     elseif msg.type == "scroll" then
         self:scroll_by(msg.delta or 0)
+    elseif msg.type == "key" then
+        if msg.code == "pageup" then
+            local step = math.max(1, (self.visible_rows or 1) - 1)
+            self:scroll_by(-step)
+        elseif msg.code == "pagedown" then
+            local step = math.max(1, (self.visible_rows or 1) - 1)
+            self:scroll_by(step)
+        end
     end
 
     self.scroll = math.min(self.scroll, self:max_scroll())
@@ -276,16 +286,16 @@ local function merge(...)
     return out
 end
 
-local function cell_text(col, row)
+local function cell_text(col, row, ctx)
     if col.text then
-        return tostring(col.text(row, col) or "")
+        return tostring(col.text(row, col, ctx) or "")
     end
 
     local value = type(row) == "table" and row[col.key] or nil
     return value == nil and "" or tostring(value)
 end
 
-function Table:view(canvas, rect)
+function Table:view(canvas, rect, ctx)
     if rect.width <= 0 or rect.height <= 0 then
         return
     end
@@ -339,6 +349,15 @@ function Table:view(canvas, rect)
     self.visible_rows = visible
     self.scroll = math.min(self.scroll, self:max_scroll())
 
+    if #self.rows == 0 and self.empty_text and self.empty_text ~= "" and visible > 0 then
+        local hint = Text.sanitize_line(self.empty_text)
+        local tw = Text.width(hint)
+        local cx = x + pad + math.max(0, math.floor((inner - tw) / 2))
+        local cy = row_y + math.floor((visible - 1) / 2)
+        canvas:text(cx, cy, hint, merge(self.style, self.empty_style), math.max(0, x + w - pad - cx))
+        return
+    end
+
     for i = 1, visible do
         local index = self.scroll + i
         local row = self.rows[index]
@@ -347,12 +366,12 @@ function Table:view(canvas, rect)
             break
         end
 
-        local base = merge(self.style, self.row_style and self.row_style(row, index))
+        local base = merge(self.style, self.row_style and self.row_style(row, index, ctx))
         local cx = x + pad
 
         for c, col in ipairs(cols) do
-            local style = col.style and merge(base, col.style(row, col)) or base
-            canvas:text(cx, row_y, fit(cell_text(col, row), widths[c], col.align),
+            local style = col.style and merge(base, col.style(row, col, ctx)) or base
+            canvas:text(cx, row_y, fit(cell_text(col, row, ctx), widths[c], col.align),
                 style, math.max(0, x + w - pad - cx))
             cx = cx + widths[c] + self.gap
         end
