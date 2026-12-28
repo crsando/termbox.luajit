@@ -15,6 +15,13 @@ local function now_ms()
     return uv.hrtime() / 1e6
 end
 
+local function close_handle(handle)
+    if handle and not handle:is_closing() then
+        handle:stop()
+        handle:close()
+    end
+end
+
 function Runtime.new(terminal, model, opts)
     opts = opts or {}
     local signals = opts.signals
@@ -29,10 +36,9 @@ function Runtime.new(terminal, model, opts)
     if input ~= "auto"
         and input ~= "poll"
         and input ~= "watcher"
-        and input ~= "thread"
         and input ~= "timer"
     then
-        error("input must be auto, poll, watcher, thread, or timer", 2)
+        error("input must be auto, poll, watcher, or timer", 2)
     end
 
     local max_fps = opts.max_fps == nil and 60 or opts.max_fps
@@ -71,17 +77,29 @@ function Runtime.new(terminal, model, opts)
         input_handles = nil,
         render_timer = nil,
         render_callback = nil,
+        initial_timer = nil,
+        timer = nil,
+        watching = false,
         draining = false,
+        in_protected = false,
         signal_handles = {},
         stop_signal = nil,
         dirty = true,
+        state = "idle",
         running = false,
-        starting = false,
-        in_protected = false,
         loop_running = false,
         closed = false,
         callback_error = nil,
     }, Runtime)
+end
+
+function Runtime:set_state(state)
+    self.state = state
+    self.running = state == "starting" or state == "running"
+
+    if state == "closed" then
+        self.closed = true
+    end
 end
 
 function Runtime:dispatch_inner(msg)
@@ -101,7 +119,11 @@ function Runtime:dispatch_inner(msg)
 end
 
 function Runtime:dispatch(msg)
-    if self.loop == "external" and self.running and not self.starting and not self.in_protected then
+    if not self.running then
+        return
+    end
+
+    if self.loop == "external" and self.state == "running" and not self.in_protected then
         local ok, dispatch_error = xpcall(function()
             self:dispatch_inner(msg)
         end, traceback)
@@ -141,6 +163,10 @@ end
 
 -- Draw a frame after delay_ms even if the model did not change (animations).
 function Runtime:request_frame(delay_ms)
+    if not self.running then
+        return
+    end
+
     self.dirty = true
     self:schedule_render(delay_ms or 0)
 end
@@ -157,7 +183,8 @@ function Runtime:create_render_timer()
     end)
 end
 
--- Wrap a libuv callback: an error stops the runtime and is re-raised by run().
+-- Wrap a libuv callback: an error stops the runtime and is reported via
+-- run() (own loop) or on_exit / re-raise after restore (external loop).
 function Runtime:protect(callback)
     return function(...)
         local args = { ... }
@@ -203,7 +230,7 @@ function Runtime:drain()
             break
         end
 
-        self:dispatch(event)
+        self:dispatch_inner(event)
     end
 
     self.draining = false
@@ -227,19 +254,21 @@ function Runtime:drain()
     end
 end
 
-local function close_handle(handle)
-    if not handle:is_closing() then
-        handle:stop()
-        handle:close()
-    end
+function Runtime:initial_drain()
+    local timer = assert(uv.new_timer(), "failed to create input timer")
+    self.initial_timer = timer
+    timer:start(0, 0, self:protect(function()
+        close_handle(timer)
+        self.initial_timer = nil
+        self:drain()
+    end))
 end
 
 -- Watch the terminal's tty and resize descriptors so the process sleeps
--- until input arrives. Falls back to a 16 ms polling timer when the terminal
--- exposes no descriptors or libuv cannot watch them.
+-- until input arrives.
 function Runtime:start_poll_input()
     if self.input_mode == "timer"
-        or self.input_mode == "thread"
+        or self.input_mode == "watcher"
         or type(self.terminal.fds) ~= "function"
     then
         return false
@@ -268,9 +297,7 @@ function Runtime:start_poll_input()
         end)
 
         if not started then
-            if handle then
-                close_handle(handle)
-            end
+            close_handle(handle)
 
             for _, opened in ipairs(handles) do
                 close_handle(opened)
@@ -287,28 +314,16 @@ function Runtime:start_poll_input()
     end
 
     self.input_handles = handles
-    -- Input that arrived before the handles were started.
     self:initial_drain()
     return true
 end
 
-function Runtime:initial_drain()
-    local timer = assert(uv.new_timer(), "failed to create input timer")
-    self.initial_timer = timer
-    timer:start(0, 0, self:protect(function()
-        close_handle(timer)
-        self.initial_timer = nil
-        self:drain()
-    end))
-end
-
--- A C thread select(2)s on the tty and writes to a pipe that libuv can poll
+-- A C thread poll(2)s on the tty and writes to a pipe that libuv can poll
 -- everywhere (kqueue cannot watch a tty, but it can watch a pipe). No libuv
 -- thread pool and no extra Lua state. See docs/embedding.md.
 function Runtime:start_watcher_input()
     if self.input_mode == "timer"
         or self.input_mode == "poll"
-        or self.input_mode == "thread"
         or type(self.terminal.watch_input) ~= "function"
     then
         return false
@@ -349,75 +364,6 @@ function Runtime:start_watcher_input()
     return true
 end
 
--- Runs in a libuv worker thread with its own Lua state: no upvalues, only
--- primitive arguments and results.
-local function wait_work(cpath, module, timeout, ...)
-    package.cpath = cpath
-    local fds = { ... }
-    return pcall(function()
-        return require(module).wait_readable(timeout, unpack(fds))
-    end)
-end
-
--- macOS fallback: block in select(2) on a worker thread, drain on the main
--- thread, then wait again. A byte on the wake pipe releases the worker when
--- the runtime quits.
-function Runtime:start_thread_input()
-    if self.input_mode == "timer"
-        or self.input_mode == "poll"
-        or type(self.terminal.fds) ~= "function"
-        or type(self.terminal.wait_module) ~= "function"
-    then
-        return false
-    end
-
-    local fds = { self.terminal:fds() }
-
-    if #fds == 0 then
-        return false
-    end
-
-    local module = self.terminal:wait_module()
-    local wake = assert(uv.pipe({ nonblock = true }, { nonblock = true }))
-    local wait_fds = { wake.read }
-
-    for _, fd in ipairs(fds) do
-        wait_fds[#wait_fds + 1] = fd
-    end
-
-    local work
-    local on_ready = self:protect(function(ok, first, message)
-        if not ok then
-            error("terminal input wait failed: " .. tostring(first), 0)
-        end
-
-        if first == nil then
-            error("terminal input wait failed: " .. tostring(message), 0)
-        end
-
-        if first ~= false then
-            self:drain()
-        end
-    end)
-
-    work = uv.new_work(wait_work, function(...)
-        if self.running then
-            on_ready(...)
-        end
-
-        if self.running then
-            work:queue(package.cpath, module, -1, unpack(wait_fds))
-        else
-            uv.fs_close(wake.read)
-            uv.fs_close(wake.write)
-        end
-    end)
-
-    self.wake_pipe = wake
-    work:queue(package.cpath, module, -1, unpack(wait_fds))
-    return true
-end
-
 function Runtime:start_input()
     self:create_render_timer()
 
@@ -429,15 +375,6 @@ function Runtime:start_input()
     if self:start_watcher_input() then
         self.active_input = "watcher"
         return
-    end
-
-    if self:start_thread_input() then
-        self.active_input = "thread"
-        return
-    end
-
-    if self.input_mode == "thread" then
-        error("thread input requires a terminal with fds() and wait_module()", 0)
     end
 
     if self.input_mode == "watcher" then
@@ -487,6 +424,46 @@ function Runtime:render()
     end
 end
 
+-- Termination signals stop the runtime normally so that close() restores
+-- the terminal instead of leaving it in raw mode.
+function Runtime:start_signals()
+    for _, name in ipairs(self.signals) do
+        local handle = assert(uv.new_signal(), "failed to create signal handle")
+        self.signal_handles[#self.signal_handles + 1] = handle
+        handle:start(name, function()
+            self.stop_signal = self.stop_signal or name
+            self:quit()
+        end)
+    end
+end
+
+-- Shared startup sequence for both own-loop run() and external-loop start().
+function Runtime:begin()
+    self:set_state("starting")
+    self:create_render_timer()
+    self:dispatch_inner({ type = "init" })
+
+    if self.state ~= "starting" then
+        return false
+    end
+
+    self:render()
+
+    if self.state ~= "starting" then
+        return false
+    end
+
+    self:start_signals()
+    self:start_input()
+
+    if self.state ~= "starting" then
+        return false
+    end
+
+    self:set_state("running")
+    return true
+end
+
 function Runtime:run()
     if self.closed then
         error("cannot run a closed runtime", 2)
@@ -501,22 +478,9 @@ function Runtime:run()
     end
 
     local ok, run_error = xpcall(function()
-        self.running = true
-        self:create_render_timer()
-        self:dispatch({ type = "init" })
-
-        if not self.running then
+        if not self:begin() then
             return
         end
-
-        self:render()
-
-        if not self.running then
-            return
-        end
-
-        self:start_signals()
-        self:start_input()
 
         self.loop_running = true
         local loop_ok, loop_error = pcall(uv.run)
@@ -554,19 +518,6 @@ function Runtime:run()
     return self.stop_signal
 end
 
--- Termination signals stop the runtime normally so that close() restores
--- the terminal instead of leaving it in raw mode.
-function Runtime:start_signals()
-    for _, name in ipairs(self.signals) do
-        local handle = assert(uv.new_signal(), "failed to create signal handle")
-        self.signal_handles[#self.signal_handles + 1] = handle
-        handle:start(name, function()
-            self.stop_signal = self.stop_signal or name
-            self:quit()
-        end)
-    end
-end
-
 -- External loop: register handles on the host's loop and return. The host
 -- keeps running its loop; dispatch() feeds application messages in.
 function Runtime:start()
@@ -582,26 +533,9 @@ function Runtime:start()
         error("runtime is already running", 2)
     end
 
-    self.starting = true
     local ok, start_error = xpcall(function()
-        self.running = true
-        self:create_render_timer()
-        self:dispatch({ type = "init" })
-
-        if not self.running then
-            return
-        end
-
-        self:render()
-
-        if not self.running then
-            return
-        end
-
-        self:start_signals()
-        self:start_input()
+        self:begin()
     end, traceback)
-    self.starting = false
 
     if not ok then
         pcall(self.close, self)
@@ -623,7 +557,8 @@ function Runtime:notify_exit(reason, detail)
     end
 end
 
--- External loop: a callback failed. Restore the terminal first, then report.
+-- External loop: a callback or dispatch failed. Restore the terminal first,
+-- then report.
 function Runtime:fail(err)
     pcall(self.close, self)
 
@@ -636,15 +571,11 @@ function Runtime:fail(err)
     error(err, 0)
 end
 
-function Runtime:quit()
-    local was_running = self.running
-    self.running = false
-
+function Runtime:stop_handles()
     if self.timer then
         local timer = self.timer
         self.timer = nil
-        timer:stop()
-        timer:close()
+        close_handle(timer)
     end
 
     for _, handle in ipairs(self.input_handles or {}) do
@@ -672,19 +603,22 @@ function Runtime:quit()
         end
     end
 
-    if self.wake_pipe then
-        -- The worker's completion callback closes the pipe.
-        uv.fs_write(self.wake_pipe.write, "x", -1)
-        self.wake_pipe = nil
-    end
-
     local handles = self.signal_handles
     self.signal_handles = {}
 
     for _, handle in ipairs(handles) do
-        handle:stop()
-        handle:close()
+        close_handle(handle)
     end
+end
+
+function Runtime:quit()
+    local was_active = self.running
+
+    if self.state ~= "closed" then
+        self:set_state("stopping")
+    end
+
+    self:stop_handles()
 
     -- Other handles owned by the application (sockets, timers, ...) would
     -- otherwise keep uv.run() alive after the runtime has quit. Only stop the
@@ -696,18 +630,18 @@ function Runtime:quit()
 
     -- Embedded: nothing returns from a loop to clean up, so stopping means
     -- restoring the terminal and telling the host right away.
-    if self.loop == "external" and was_running and not self.closed then
+    if self.loop == "external" and was_active and self.state ~= "closed" then
         self:close()
         self:notify_exit(self.stop_signal and "signal" or "quit", self.stop_signal)
     end
 end
 
 function Runtime:close()
-    if self.closed then
+    if self.state == "closed" then
         return
     end
 
-    self.closed = true
+    self:set_state("closed")
     local quit_ok, quit_error = xpcall(function()
         self:quit()
     end, traceback)

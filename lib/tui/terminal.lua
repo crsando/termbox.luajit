@@ -280,12 +280,6 @@ function Terminal:fds()
     return ttyfd, resizefd
 end
 
--- Module whose wait_readable(timeout_ms, fd...) Runtime may call from a
--- worker thread when libuv cannot poll the tty directly.
-function Terminal:wait_module()
-    return "ltermbox"
-end
-
 -- Start the native input watcher (see docs/embedding.md). Returns a pipe
 -- descriptor that becomes readable when input or a resize is pending; after
 -- reading every event call rearm_input().

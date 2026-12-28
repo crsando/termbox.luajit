@@ -242,16 +242,8 @@ function Table:layout(inner_width)
     return active, widths
 end
 
-local function sanitize_single_line(text)
-    if not text:find("[%z\1-\31\127\194]") then
-        return text
-    end
-
-    return (Text.sanitize(text):gsub("\n", " "))
-end
-
 local function fit(text, width, align)
-    local shown, used = Text.take(sanitize_single_line(text), 0, width)
+    local shown, used = Text.take(Text.sanitize_line(text), 0, width)
     local pad = width - used
 
     if pad <= 0 then

@@ -317,86 +317,40 @@ async_runtime:run()
 assert(async_terminal.presented_after_tick == 2)
 async_watchdog:close()
 
--- Thread mode: select(2) on a worker thread (used where kqueue cannot poll
--- a tty). Uses the real ltermbox.wait_readable on the fake pipe.
-local thread_terminal = pipe_terminal()
-
-function thread_terminal:wait_module()
-    return "ltermbox"
-end
-
-local thread_model = quit_on("quit")
-local thread_runtime = Runtime.new(thread_terminal, thread_model, {
-    signals = false,
-    input = "thread",
-})
-local thread_watchdog = uv.new_timer()
-local thread_watchdog_fired = false
-thread_watchdog:start(3000, 0, function()
-    thread_watchdog_fired = true
-    uv.stop()
-end)
-local thread_feed = uv.new_timer()
-thread_feed:start(100, 0, function()
-    thread_terminal.presented_idle = thread_terminal.presented
-    thread_terminal:push({ type = "key" })
-    thread_terminal:push({ type = "quit" })
-end)
-thread_runtime:run()
-assert(not thread_watchdog_fired)
-assert(thread_runtime.active_input == "thread")
-assert(thread_terminal.presented_idle == 1)
-assert(thread_model.seen == 3)
-thread_feed:close()
-thread_watchdog:close()
-
--- Quitting from outside input (e.g. a signal) releases the blocked worker.
-local released_terminal = pipe_terminal()
-
-function released_terminal:wait_module()
-    return "ltermbox"
-end
-
-local released = Runtime.new(released_terminal, quit_on("never"), {
-    signals = false,
-    input = "thread",
-})
-local external_quit = uv.new_timer()
-external_quit:start(50, 0, function()
-    released:quit()
-end)
-local release_start = uv.hrtime()
-released:run()
-external_quit:close()
-uv.run()
-assert((uv.hrtime() - release_start) / 1e6 < 1000)
-assert(released_terminal.closed == 1)
-
+-- wait_readable (poll(2)) still works for descriptor checks and reports POLLNVAL.
 local native = require("ltermbox")
 local probe = assert(uv.pipe({ nonblock = true }, { nonblock = true }))
-assert(native.wait_readable(0, probe.read) == false)
+local probe_read = probe.read
+assert(native.wait_readable(0, probe_read) == false)
 uv.fs_write(probe.write, "x", -1)
-assert(native.wait_readable(100, probe.read) == probe.read)
+assert(native.wait_readable(100, probe_read) == probe_read)
 assert(not pcall(native.wait_readable, 0, -1))
-uv.fs_close(probe.read)
+uv.fs_close(probe_read)
 uv.fs_close(probe.write)
+local bad_fd, bad_err = native.wait_readable(0, probe_read)
+assert(bad_fd == nil and type(bad_err) == "string", "closed fd must return nil, err")
 
--- Forced timer mode ignores descriptors; invalid modes are rejected.
+-- Forced timer mode ignores descriptors; removed/invalid modes are rejected.
 local timer_terminal = pipe_terminal({ { type = "quit" } })
-local timer_runtime = Runtime.new(timer_terminal, quit_on("quit"), {
+local timer_model = quit_on("quit")
+local timer_runtime = Runtime.new(timer_terminal, timer_model, {
     signals = false,
     input = "timer",
 })
 timer_runtime:run()
 assert(timer_runtime.active_input == "timer")
+assert(timer_runtime.state == "closed")
+local seen_at_close = timer_model.seen
+timer_runtime:dispatch({ type = "late" })
+timer_runtime:request_frame(0)
+assert(timer_model.seen == seen_at_close, "dispatch after close must be ignored")
+assert(not pcall(Runtime.new, timer_terminal, {}, { input = "thread" }))
 assert(not pcall(Runtime.new, timer_terminal, {}, { input = "kqueue" }))
 
 for _, terminal in ipairs({
     poll_terminal,
     async_terminal,
     timer_terminal,
-    thread_terminal,
-    released_terminal,
 }) do
     uv.fs_close(terminal.pipe.read)
     uv.fs_close(terminal.pipe.write)

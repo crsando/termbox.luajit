@@ -5,6 +5,9 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
+#ifndef _DARWIN_UNLIMITED_SELECT
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #define TB_OPT_ATTR_W 32
 #define TB_IMPL
 #include "termbox.h"
@@ -14,7 +17,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#ifdef __APPLE__
+#include <sys/select.h>
+#else
 #include <poll.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -30,7 +37,6 @@
  * terminal and only it may draw, poll or shut down. See docs/embedding.md.
  */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t g_watch_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_owner = NULL;      /* state userdata of the owning VM */
 static void *g_stdio_owner = NULL;
 static int g_atexit_set = 0;
@@ -47,31 +53,40 @@ static int g_watch_error = 0;
 
 #define STATE(L) lua_touserdata((L), lua_upvalueindex(1))
 
-static void check_owner(lua_State *L) {
-    void *owner;
+static void *owner_get(void) {
+    return __atomic_load_n(&g_owner, __ATOMIC_ACQUIRE);
+}
 
-    pthread_mutex_lock(&g_lock);
-    owner = g_owner;
-    pthread_mutex_unlock(&g_lock);
+static void owner_set(void *state) {
+    __atomic_store_n(&g_owner, state, __ATOMIC_RELEASE);
+}
+
+static void check_owner(lua_State *L) {
+    void *owner = owner_get();
 
     if (owner != NULL && owner != STATE(L)) {
         luaL_error(L, "terminal is owned by another Lua state");
     }
 }
 
+static void lock_for_owner(lua_State *L) {
+    void *owner;
+
+    pthread_mutex_lock(&g_lock);
+    owner = owner_get();
+
+    if (owner != NULL && owner != STATE(L)) {
+        pthread_mutex_unlock(&g_lock);
+        luaL_error(L, "terminal is owned by another Lua state");
+    }
+}
+
 static void set_watch_error(int err) {
-    pthread_mutex_lock(&g_watch_lock);
-    g_watch_error = err;
-    pthread_mutex_unlock(&g_watch_lock);
+    __atomic_store_n(&g_watch_error, err, __ATOMIC_RELEASE);
 }
 
 static int get_watch_error(void) {
-    int err;
-
-    pthread_mutex_lock(&g_watch_lock);
-    err = g_watch_error;
-    pthread_mutex_unlock(&g_watch_lock);
-    return err;
+    return __atomic_load_n(&g_watch_error, __ATOMIC_ACQUIRE);
 }
 
 static void close_fd(int *fd) {
@@ -96,10 +111,10 @@ static int redirect_stdio_locked(const char *path, void *state, int *created, in
 
     *created = 0;
 
+    /* Process-wide and idempotent: if the host (e.g. root service) already
+     * redirected fd 1/2 before starting the TUI service, leave it alone and
+     * report created = 0 so a failed init() will not undo the host's log. */
     if (g_saved_stdout >= 0) {
-        if (g_stdio_owner != NULL && g_stdio_owner != state) {
-            return -2;
-        }
         return 0;
     }
 
@@ -151,19 +166,185 @@ static void restore_stdio_locked(void) {
 /* ------------------------------------------------------------ watcher -- */
 
 /*
- * The watcher thread only poll(2)s on the tty and resize descriptors; it
- * never reads them (termbox is not thread safe). When one becomes readable it
- * writes a byte to g_notify and waits for the host to re-arm it after
- * draining the events, so a slow host never makes it spin.
+ * Wait until one or more fds become readable.
+ *
+ * Returns >0 (count ready, ready[i] = 1/0), 0 (timeout or EINTR), or -1
+ * (error stored in *err_out).
+ *
+ * macOS poll(2) returns POLLNVAL on /dev/tty, so Darwin uses select(2) with
+ * _DARWIN_UNLIMITED_SELECT and a heap fd_set when maxfd >= FD_SETSIZE.
+ * Other platforms use poll(2) directly.
+ */
+static int wait_fds_readable(
+    const int *fds,
+    int count,
+    int timeout_ms,
+    unsigned char *ready,
+    int *err_out
+) {
+    int i;
+    int ready_count = 0;
+
+    for (i = 0; i < count; ++i) {
+        ready[i] = 0;
+    }
+
+#ifdef __APPLE__
+    {
+        int maxfd = -1;
+        fd_set stack_set;
+        fd_set *set = &stack_set;
+        struct timeval tv;
+        int rv;
+
+        for (i = 0; i < count; ++i) {
+            if (fds[i] > maxfd) {
+                maxfd = fds[i];
+            }
+        }
+
+        if (maxfd >= FD_SETSIZE) {
+            size_t word_bits = 8 * sizeof(stack_set.fds_bits[0]);
+            size_t bytes = ((size_t)maxfd / word_bits + 1)
+                * sizeof(stack_set.fds_bits[0]);
+
+            if (bytes < sizeof(fd_set)) {
+                bytes = sizeof(fd_set);
+            }
+
+            set = (fd_set *)calloc(1, bytes);
+
+            if (!set) {
+                *err_out = ENOMEM;
+                return -1;
+            }
+        } else {
+            FD_ZERO(set);
+        }
+
+        for (i = 0; i < count; ++i) {
+            if (fds[i] >= 0) {
+                FD_SET(fds[i], set);
+            }
+        }
+
+        if (timeout_ms >= 0) {
+            tv.tv_sec = timeout_ms / 1000;
+            tv.tv_usec = (timeout_ms % 1000) * 1000;
+        }
+
+        rv = select(maxfd + 1, set, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
+
+        if (rv < 0) {
+            int err = errno;
+
+            if (set != &stack_set) {
+                free(set);
+            }
+
+            if (err == EINTR) {
+                return 0;
+            }
+
+            *err_out = err;
+            return -1;
+        }
+
+        for (i = 0; i < count; ++i) {
+            if (fds[i] >= 0 && FD_ISSET(fds[i], set)) {
+                ready[i] = 1;
+                ++ready_count;
+            }
+        }
+
+        if (set != &stack_set) {
+            free(set);
+        }
+
+        return ready_count;
+    }
+#else
+    {
+        struct pollfd stack_pfds[16];
+        struct pollfd *pfds = stack_pfds;
+        int rv;
+
+        if (count > 16) {
+            pfds = (struct pollfd *)malloc((size_t)count * sizeof(*pfds));
+
+            if (!pfds) {
+                *err_out = ENOMEM;
+                return -1;
+            }
+        }
+
+        for (i = 0; i < count; ++i) {
+            pfds[i].fd = fds[i];
+            pfds[i].events = POLLIN;
+            pfds[i].revents = 0;
+        }
+
+        rv = poll(pfds, (nfds_t)count, timeout_ms < 0 ? -1 : timeout_ms);
+
+        if (rv < 0) {
+            int err = errno;
+
+            if (pfds != stack_pfds) {
+                free(pfds);
+            }
+
+            if (err == EINTR) {
+                return 0;
+            }
+
+            *err_out = err;
+            return -1;
+        }
+
+        for (i = 0; i < count; ++i) {
+            if (pfds[i].fd >= 0 && (pfds[i].revents & POLLNVAL)) {
+                if (pfds != stack_pfds) {
+                    free(pfds);
+                }
+
+                *err_out = EBADF;
+                return -1;
+            }
+        }
+
+        for (i = 0; i < count; ++i) {
+            if (pfds[i].fd >= 0 && (pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
+                ready[i] = 1;
+                ++ready_count;
+            }
+        }
+
+        if (pfds != stack_pfds) {
+            free(pfds);
+        }
+
+        return ready_count;
+    }
+#endif
+}
+
+/*
+ * The watcher thread only waits for readiness on the tty and resize
+ * descriptors; it never reads them (termbox is not thread safe). When one
+ * becomes readable it writes a byte to g_notify and waits for the host to
+ * re-arm it after draining the events, so a slow host never makes it spin.
  */
 static void *watch_main(void *arg) {
-    int ttyfd = g_watch_fds[0];
-    int resizefd = g_watch_fds[1];
+    int fds[3];
     int ctrl = g_ctrl[0];
     int notify = g_notify[1];
     int armed = 1;
     char c;
     (void)arg;
+
+    fds[0] = ctrl;
+    fds[1] = g_watch_fds[0];
+    fds[2] = g_watch_fds[1];
 
     for (;;) {
         if (!armed) {
@@ -181,46 +362,22 @@ static void *watch_main(void *arg) {
             continue;
         }
 
-        struct pollfd pfds[3];
-        nfds_t nfds = 0;
-        nfds_t i;
-        int rv;
-        int ready = 0;
-        int invalid = 0;
-
-        pfds[nfds].fd = ctrl;
-        pfds[nfds].events = POLLIN;
-        pfds[nfds].revents = 0;
-        nfds++;
-
-        if (ttyfd >= 0) {
-            pfds[nfds].fd = ttyfd;
-            pfds[nfds].events = POLLIN;
-            pfds[nfds].revents = 0;
-            nfds++;
-        }
-
-        if (resizefd >= 0) {
-            pfds[nfds].fd = resizefd;
-            pfds[nfds].events = POLLIN;
-            pfds[nfds].revents = 0;
-            nfds++;
-        }
-
-        rv = poll(pfds, nfds, -1);
+        unsigned char ready[3];
+        int err = 0;
+        int rv = wait_fds_readable(fds, 3, -1, ready, &err);
 
         if (rv < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-
-            set_watch_error(errno);
+            set_watch_error(err);
             c = 'e';
             (void)write(notify, &c, 1);
             break;
         }
 
-        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+        if (rv == 0) {
+            continue;
+        }
+
+        if (ready[0]) {
             ssize_t n = read(ctrl, &c, 1);
 
             if (n <= 0 || c == 'q') {
@@ -229,24 +386,7 @@ static void *watch_main(void *arg) {
             /* a stray 'a' while armed: nothing to do */
         }
 
-        for (i = 1; i < nfds; ++i) {
-            if (pfds[i].revents & POLLNVAL) {
-                invalid = 1;
-                break;
-            }
-            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-                ready = 1;
-            }
-        }
-
-        if (invalid) {
-            set_watch_error(EBADF);
-            c = 'e';
-            (void)write(notify, &c, 1);
-            break;
-        }
-
-        if (ready) {
+        if (ready[1] || ready[2]) {
             c = 'x';
             (void)write(notify, &c, 1);
             armed = 0;
@@ -329,37 +469,46 @@ static int restore_all_locked(void) {
 
     stop_watch_locked();
     rv = tb_shutdown();
-    g_owner = NULL;
+    owner_set(NULL);
     restore_stdio_locked();
     return rv;
 }
 
 static void restore_at_exit(void) {
-    /* Another thread may hold the lock while the process exits: restoring
-     * the terminal matters more than strict serialisation here. */
-    int locked = pthread_mutex_trylock(&g_lock) == 0;
+    /* Another thread may hold g_lock while the process exits (e.g. stuck in
+     * shutdown): if we cannot acquire the lock, skip pthread_join to avoid
+     * UB and only perform best-effort terminal + stdio restoration. */
+    if (pthread_mutex_trylock(&g_lock) == 0) {
+        if (owner_get() != NULL) {
+            restore_all_locked();
+        } else {
+            restore_stdio_locked();
+        }
 
-    if (g_owner != NULL) {
-        restore_all_locked();
-    } else {
-        restore_stdio_locked();
-    }
-
-    if (locked) {
         pthread_mutex_unlock(&g_lock);
+        return;
     }
+
+    if (owner_get() != NULL) {
+        (void)tb_shutdown();
+        owner_set(NULL);
+    }
+
+    restore_stdio_locked();
 }
 
 /* __gc of a VM's state: runs on lua_close, also when a service is stopped
  * without running its quit command. */
 static int state_gc(lua_State *L) {
     void *state = lua_touserdata(L, 1);
+    void *owner;
 
     pthread_mutex_lock(&g_lock);
+    owner = owner_get();
 
-    if (g_owner == state) {
+    if (owner == state) {
         restore_all_locked();
-    } else if (g_stdio_owner == state) {
+    } else if (owner == NULL && g_stdio_owner == state) {
         restore_stdio_locked();
     }
 
@@ -376,7 +525,7 @@ static int l_init(lua_State *L) {
     rv = path ? tb_init_file(path) : tb_init();
 
     if (rv == TB_OK) {
-        g_owner = STATE(L);
+        owner_set(STATE(L));
 
         if (!g_atexit_set) {
             g_atexit_set = 1;
@@ -392,13 +541,7 @@ static int l_init(lua_State *L) {
 static int l_shutdown(lua_State *L) {
     int rv;
 
-    pthread_mutex_lock(&g_lock);
-
-    if (g_owner != NULL && g_owner != STATE(L)) {
-        pthread_mutex_unlock(&g_lock);
-        return luaL_error(L, "terminal is owned by another Lua state");
-    }
-
+    lock_for_owner(L);
     rv = restore_all_locked();
     pthread_mutex_unlock(&g_lock);
     lua_pushinteger(L, rv);
@@ -407,11 +550,7 @@ static int l_shutdown(lua_State *L) {
 
 /* owner() -> "self" | "other" | nil */
 static int l_owner(lua_State *L) {
-    void *owner;
-
-    pthread_mutex_lock(&g_lock);
-    owner = g_owner;
-    pthread_mutex_unlock(&g_lock);
+    void *owner = owner_get();
 
     if (owner == NULL) {
         lua_pushnil(L);
@@ -427,13 +566,18 @@ static int l_owner(lua_State *L) {
 /* redirect_stdio(path) -> true, created | nil, message */
 static int l_redirect_stdio(lua_State *L) {
     const char *path = luaL_checkstring(L, 1);
+    void *owner;
     int err = 0;
     int created = 0;
     int rv;
 
     pthread_mutex_lock(&g_lock);
+    owner = owner_get();
 
-    if (g_owner != NULL && g_owner != STATE(L)) {
+    /* Already redirected: idempotent no-op even across VMs (host + TUI).
+     * Not yet redirected: do not let a non-owner VM hijack stdio while
+     * another VM actively owns the terminal. */
+    if (g_saved_stdout < 0 && owner != NULL && owner != STATE(L)) {
         pthread_mutex_unlock(&g_lock);
         return luaL_error(L, "terminal is owned by another Lua state");
     }
@@ -446,12 +590,6 @@ static int l_redirect_stdio(lua_State *L) {
     }
 
     pthread_mutex_unlock(&g_lock);
-
-    if (rv == -2) {
-        lua_pushnil(L);
-        lua_pushliteral(L, "stdio is redirected by another Lua state");
-        return 2;
-    }
 
     if (rv != 0) {
         lua_pushnil(L);
@@ -466,14 +604,6 @@ static int l_redirect_stdio(lua_State *L) {
 
 static int l_restore_stdio(lua_State *L) {
     pthread_mutex_lock(&g_lock);
-
-    if ((g_owner != NULL && g_owner != STATE(L))
-        || (g_stdio_owner != NULL && g_stdio_owner != STATE(L)))
-    {
-        pthread_mutex_unlock(&g_lock);
-        return luaL_error(L, "terminal is owned by another Lua state");
-    }
-
     restore_stdio_locked();
     pthread_mutex_unlock(&g_lock);
     lua_pushboolean(L, 1);
@@ -488,12 +618,7 @@ static int l_watch_input(lua_State *L) {
     int notify_fd;
     int rv;
 
-    pthread_mutex_lock(&g_lock);
-
-    if (g_owner != NULL && g_owner != STATE(L)) {
-        pthread_mutex_unlock(&g_lock);
-        return luaL_error(L, "terminal is owned by another Lua state");
-    }
+    lock_for_owner(L);
 
     if (g_watching) {
         notify_fd = g_notify[0];
@@ -532,12 +657,7 @@ static int l_input_rearm(lua_State *L) {
     char c = 'a';
     int watch_err;
 
-    pthread_mutex_lock(&g_lock);
-
-    if (g_owner != NULL && g_owner != STATE(L)) {
-        pthread_mutex_unlock(&g_lock);
-        return luaL_error(L, "terminal is owned by another Lua state");
-    }
+    lock_for_owner(L);
 
     if (!g_watching) {
         pthread_mutex_unlock(&g_lock);
@@ -576,13 +696,7 @@ static int l_input_rearm(lua_State *L) {
 }
 
 static int l_unwatch_input(lua_State *L) {
-    pthread_mutex_lock(&g_lock);
-
-    if (g_owner != NULL && g_owner != STATE(L)) {
-        pthread_mutex_unlock(&g_lock);
-        return luaL_error(L, "terminal is owned by another Lua state");
-    }
-
+    lock_for_owner(L);
     stop_watch_locked();
     pthread_mutex_unlock(&g_lock);
     lua_pushboolean(L, 1);
@@ -744,14 +858,16 @@ static int l_get_fds(lua_State *L) {
  * wait_readable(timeout_ms, fd...) -> ready_fd... | false (timeout/EINTR)
  *                                  | nil, message
  *
- * Stateless poll(2) wrapper. Runtime calls it from a libuv worker thread
- * where libuv's own poller cannot watch tty devices (kqueue on macOS).
+ * Stateless descriptor readiness wait (unlimited select on macOS, poll elsewhere).
  */
 static int l_wait_readable(lua_State *L) {
     int timeout = (int)luaL_checkinteger(L, 1);
     int count = lua_gettop(L) - 1;
-    struct pollfd stack_pfds[16];
-    struct pollfd *pfds = stack_pfds;
+    int stack_fds[16];
+    unsigned char stack_ready[16];
+    int *fds = stack_fds;
+    unsigned char *ready = stack_ready;
+    int err = 0;
     int i;
     int rv;
     int pushed = 0;
@@ -765,9 +881,12 @@ static int l_wait_readable(lua_State *L) {
     }
 
     if (count > 16) {
-        pfds = (struct pollfd *)malloc((size_t)count * sizeof(*pfds));
+        fds = (int *)malloc((size_t)count * sizeof(*fds));
+        ready = (unsigned char *)malloc((size_t)count * sizeof(*ready));
 
-        if (!pfds) {
+        if (!fds || !ready) {
+            free(fds);
+            free(ready);
             lua_pushnil(L);
             lua_pushstring(L, strerror(ENOMEM));
             return 2;
@@ -775,23 +894,15 @@ static int l_wait_readable(lua_State *L) {
     }
 
     for (i = 0; i < count; ++i) {
-        pfds[i].fd = (int)lua_tointeger(L, i + 2);
-        pfds[i].events = POLLIN;
-        pfds[i].revents = 0;
+        fds[i] = (int)lua_tointeger(L, i + 2);
     }
 
-    rv = poll(pfds, (nfds_t)count, timeout < 0 ? -1 : timeout);
+    rv = wait_fds_readable(fds, count, timeout, ready, &err);
 
     if (rv < 0) {
-        int err = errno;
-
-        if (pfds != stack_pfds) {
-            free(pfds);
-        }
-
-        if (err == EINTR) {
-            lua_pushboolean(L, 0);
-            return 1;
+        if (fds != stack_fds) {
+            free(fds);
+            free(ready);
         }
 
         lua_pushnil(L);
@@ -800,26 +911,15 @@ static int l_wait_readable(lua_State *L) {
     }
 
     for (i = 0; i < count; ++i) {
-        if (pfds[i].revents & POLLNVAL) {
-            if (pfds != stack_pfds) {
-                free(pfds);
-            }
-
-            lua_pushnil(L);
-            lua_pushstring(L, strerror(EBADF));
-            return 2;
-        }
-    }
-
-    for (i = 0; i < count; ++i) {
-        if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-            lua_pushinteger(L, pfds[i].fd);
+        if (ready[i]) {
+            lua_pushinteger(L, fds[i]);
             ++pushed;
         }
     }
 
-    if (pfds != stack_pfds) {
-        free(pfds);
+    if (fds != stack_fds) {
+        free(fds);
+        free(ready);
     }
 
     if (pushed == 0) {

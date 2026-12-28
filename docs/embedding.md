@@ -82,7 +82,7 @@ runtime:close()                 -- 同上，但不调用 on_exit
 
 ### 3.3 输入 watcher（P4）
 
-C binding 里提供一个只做 `select(2)` 的线程，通过管道通知宿主 loop：
+C binding 里提供一个只等待描述符可读的线程（macOS 因 `poll(2)` 不支持 `/dev/tty` 使用无上限 `select(2)`，其他平台使用 `poll(2)`），通过管道通知宿主 loop：
 
 ```text
 watcher 线程                              宿主 loop（service 线程）
@@ -103,8 +103,8 @@ native.unwatch_input()                   -- 停止并 join 线程（shutdown 时
   在读空和重新布防之间到达的输入仍然可读，下一次 `select` 会立即返回，不会丢失唤醒。
 - 线程屏蔽全部信号，SIGWINCH、SIGINT 等仍由其他线程处理。
 - 不链接 libuv，不占线程池，也不需要新的 Lua VM。
-- Runtime 的 `input` 增加 `"watcher"`。`auto` 的顺序改为 `poll → watcher → thread → timer`：
-  Linux 继续直接 poll tty，macOS 改用 watcher。`thread` 保留，用于兼容。
+- Runtime 的 `input` 增加 `"watcher"`。`auto` 的顺序为 `poll → watcher → timer`：
+  Linux 继续直接 poll tty，macOS 改用 watcher；旧的 `thread` 模式已移除。
 - `Terminal:watch_input()` / `Terminal:rearm_input()` 供不使用 Runtime 的应用直接调用。
 
 ### 3.4 所有权与自动恢复（P5、P6）

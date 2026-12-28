@@ -87,6 +87,18 @@ function Text.sanitize(value, tab_width)
     return table.concat(parts)
 end
 
+-- Sanitize text for single-line contexts (Table cells, PromptBox): strip
+-- control characters, expand tabs, and flatten newlines to spaces.
+function Text.sanitize_line(value, tab_width)
+    check_string(value, 3)
+
+    if not value:find("[%z\1-\31\127\194]") then
+        return value
+    end
+
+    return (Text.sanitize(value, tab_width):gsub("\n", " "))
+end
+
 function Text.sub(value, first, last)
     check_string(value, 3)
     return utf8.sub(value, first, last)

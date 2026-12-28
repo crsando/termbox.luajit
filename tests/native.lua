@@ -19,6 +19,15 @@ int setenv(const char *name, const char *value, int overwrite);
 int fcntl(int fd, int cmd, ...);
 long read(int fd, void *buf, size_t n);
 long write(int fd, const void *buf, size_t n);
+int close(int fd);
+int dup2(int oldfd, int newfd);
+int fork(void);
+int setsid(void);
+int waitpid(int pid, int *status, int options);
+void _exit(int status);
+struct rlimit { uint64_t rlim_cur; uint64_t rlim_max; };
+int getrlimit(int resource, struct rlimit *rlp);
+int setrlimit(int resource, const struct rlimit *rlp);
 struct ctp_winsize { unsigned short row, col, xpixel, ypixel; };
 ]]
 
@@ -26,6 +35,8 @@ local OSX = ffi.os == "OSX"
 local O_RDWR, O_NOCTTY = 2, OSX and 0x20000 or 0x100
 local F_GETFL, F_SETFL, O_NONBLOCK = 3, 4, OSX and 0x4 or 0x800
 local TIOCSWINSZ = OSX and 0x80087467ULL or 0x5414ULL
+local TIOCSCTTY = OSX and 0x20007461ULL or 0x540EULL
+local RLIMIT_NOFILE = OSX and 8 or 7
 
 ffi.C.setenv("TERM", "xterm-256color", 1)
 
@@ -107,10 +118,77 @@ local function type_in(master, s)
     assert(ffi.C.write(master, s, #s) == #s)
 end
 
-local master, slave, slave_fd = open_pty(40, 10)
-
 -- module must not pollute the global namespace
 assert(_G.ltermbox == nil, "require('ltermbox') must not set _G.ltermbox")
+
+-- High fd (>= FD_SETSIZE = 1024): verifies unlimited select on macOS and poll on Linux.
+do
+    local rl = ffi.new("struct rlimit")
+    if ffi.C.getrlimit(RLIMIT_NOFILE, rl) == 0 then
+        local target = 1100
+        if tonumber(rl.rlim_cur) <= target and tonumber(rl.rlim_max) > target then
+            rl.rlim_cur = target + 16
+            ffi.C.setrlimit(RLIMIT_NOFILE, rl)
+        end
+        if ffi.C.getrlimit(RLIMIT_NOFILE, rl) == 0 and tonumber(rl.rlim_cur) > target then
+            local p = assert(uv.pipe({ nonblock = true }, { nonblock = true }))
+            local high_fd = ffi.C.dup2(p.read, target)
+            assert(high_fd == target, "dup2 to high fd")
+            assert(native.wait_readable(0, high_fd) == false)
+            uv.fs_write(p.write, "x", -1)
+            assert(native.wait_readable(100, high_fd) == high_fd, "high fd readable")
+            ffi.C.close(high_fd)
+            uv.fs_close(p.read)
+            uv.fs_close(p.write)
+        end
+    end
+end
+
+-- Run before spawning any threads: fork a child with a real controlling
+-- /dev/tty so native.init() (no path) + watch_input() is verified against
+-- /dev/tty itself (macOS poll(2) returns POLLNVAL on /dev/tty).
+do
+    local m, s, keep = open_pty(40, 10)
+    local pid = ffi.C.fork()
+    assert(pid >= 0, "fork")
+    if pid == 0 then
+        ffi.C.close(m)
+        ffi.C.close(keep)
+        assert(ffi.C.setsid() >= 0)
+        local ctty = ffi.C.open(s, O_RDWR)
+        assert(ctty >= 0)
+        ffi.C.ioctl(ctty, TIOCSCTTY, ffi.cast("void*", 0))
+        assert(native.init() == 0)
+        local wfd = assert(native.watch_input())
+        -- Wait for a keystroke via /dev/tty watcher; fail immediately if watcher errored.
+        assert(native.wait_readable(2000, wfd) == wfd)
+        local ev = native.poll(0)
+        assert(ev and ev.type == "key" and ev.ch == string.byte("z"))
+        assert(native.input_rearm())
+        assert(native.shutdown() == 0)
+        ffi.C.close(ctty)
+        ffi.C._exit(0)
+    end
+    -- Drain init sequence, send 'z', keep draining until child exits cleanly.
+    uv.sleep(50)
+    drain(m)
+    type_in(m, "z")
+    local status = ffi.new("int[1]")
+    local deadline = uv.hrtime() + 3e9
+    local waited = 0
+    while uv.hrtime() < deadline do
+        drain(m)
+        waited = ffi.C.waitpid(pid, status, 1) -- WNOHANG
+        if waited ~= 0 then break end
+        uv.sleep(10)
+    end
+    assert(waited == pid, "child /dev/tty watcher timed out")
+    assert(status[0] == 0, "child /dev/tty watcher failed with status " .. tostring(status[0]))
+    ffi.C.close(keep)
+    ffi.C.close(m)
+end
+
+local master, slave, slave_fd = open_pty(40, 10)
 
 -- init on a given tty; the calling Lua state becomes the owner
 assert(native.owner() == nil)
@@ -256,37 +334,60 @@ do
     local text = io.open(log):read("*a")
     assert(text == "to the log\nstdout too\n", text)
 
-    assert(native.redirect_stdio(log))
-    assert(native.init(slave) == 0)
-    io.stderr:write("while drawing\n")
+    -- Host VM redirects stdio before TUI VM initializes (ctpboard entry.lua + board.lua pattern).
+    local ok_host, created_host = native.redirect_stdio(log)
+    assert(ok_host == true and created_host == true)
+    io.stderr:write("from host before init\n")
 
-    -- Another Lua state cannot touch stdio redirection while we own the terminal.
-    local stdio_probe = os.tmpname()
+    local handoff_probe = os.tmpname()
+    capture(master, function()
+        in_other_state(string.format([[
+            local native = require("ltermbox")
+            local ok_r, created = native.redirect_stdio(%q)
+            local rv = native.init(%q)
+            io.stderr:write("from tui vm\n")
+            local shut = native.shutdown()
+            local f = io.open(%q, "w")
+            f:write(tostring(ok_r), "|", tostring(created), "|", tostring(rv), "|", tostring(shut))
+            f:close()
+        ]], log, slave, handoff_probe))
+    end)
+    local hp = io.open(handoff_probe)
+    local hp_got = hp:read("*a")
+    hp:close()
+    os.remove(handoff_probe)
+    assert(hp_got == "true|false|0|0", "host+tui stdio handoff: " .. hp_got)
+
+    -- After TUI shutdown, stdio is restored so a new redirect creates fresh backups.
+    local ok_again, created_again = native.redirect_stdio(log)
+    assert(ok_again == true and created_again == true)
+    assert(native.restore_stdio())
+
+    text = io.open(log):read("*a")
+    assert(text:find("from host before init", 1, true))
+    assert(text:find("from tui vm", 1, true))
+    assert(native.redirect_stdio("/nonexistent/dir/x.log") == nil)
+
+    -- If owner did NOT redirect stdio, another VM cannot hijack stdio while owner holds terminal.
+    assert(native.init(slave) == 0)
+    local hijack_probe = os.tmpname()
     in_other_state(string.format([[
         local native = require("ltermbox")
         local ok_redir = pcall(native.redirect_stdio, %q)
-        local ok_restore = pcall(native.restore_stdio)
         local f = io.open(%q, "w")
-        f:write(tostring(ok_redir), "|", tostring(ok_restore))
+        f:write(tostring(ok_redir))
         f:close()
-    ]], log, stdio_probe))
-    local sp = io.open(stdio_probe)
-    local sp_got = sp:read("*a")
-    sp:close()
-    os.remove(stdio_probe)
-    assert(sp_got == "false|false", "other state must not alter stdio: " .. sp_got)
-
-    io.stderr:write("still redirected\n")
+    ]], log, hijack_probe))
+    local hj = io.open(hijack_probe)
+    local hj_got = hj:read("*a")
+    hj:close()
+    os.remove(hijack_probe)
+    assert(hj_got == "false", "non-owner must not hijack unredirected stdio: " .. hj_got)
     capture(master, function()
         assert(native.shutdown() == 0)
     end)
-    io.stderr:flush()
-    text = io.open(log):read("*a")
-    assert(text:find("while drawing", 1, true))
-    assert(text:find("still redirected", 1, true))
-    assert(native.redirect_stdio("/nonexistent/dir/x.log") == nil)
 
-    -- A state that only redirected stdio restores it in __gc when closed.
+    -- A state that only redirected stdio restores it in __gc when no VM owns the terminal.
     in_other_state(string.format([[
         local native = require("ltermbox")
         assert(native.redirect_stdio(%q))

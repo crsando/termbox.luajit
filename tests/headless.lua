@@ -184,10 +184,23 @@ do
 
     local c = draw(Canvas.new(9, 2), function(cv, ...) return cv:text(...) end)
     c:cursor_at(1, 1)
+    local cell00 = c.cells[0][0]
     c:reset()
     eq(c:to_text(), "         \n         ")
     eq(c.cursor, nil)
     eq(cells(c), cells(Canvas.new(9, 2)), "reset == new canvas")
+    assert(c.cells[0][0] == cell00, "reset mutates cells in place")
+
+    -- set(), clear_span(), and fill() also mutate cells in place and clear wide spans cleanly.
+    c:text(0, 0, "中文abc", { fg = "red" })
+    assert(c.cells[0][0] == cell00, "set mutates cells in place")
+    c:fill({ x = 1, y = 0, width = 2, height = 1 }, { bg = "blue" })
+    assert(c.cells[0][0] == cell00, "clear_span and fill mutate cells in place")
+    eq(c:row_text(0), "    abc  ", "fill clears overlapped wide chars cleanly")
+    eq(c.cells[0][0].bg, Color.default)
+    eq(c.cells[0][1].bg, Color.blue)
+    eq(c.cells[0][2].bg, Color.blue)
+    eq(c.cells[0][3].bg, Color.default)
 end
 
 uv.run()

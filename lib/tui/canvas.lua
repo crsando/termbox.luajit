@@ -38,15 +38,33 @@ local borders = {
     },
 }
 
-local function new_cell(ch, style)
-    style = style or {}
+local function clear_cell(cell)
+    cell.ch = " "
+    cell.fg = Color.default
+    cell.bg = Color.default
+    cell.bold = nil
+    cell.italic = nil
+    cell.width = nil
+    cell.continuation = nil
+    cell.owner_x = nil
+end
 
+local function write_cell(cell, ch, fg, bg, bold, italic, width, continuation, owner_x)
+    cell.ch = ch
+    cell.fg = fg
+    cell.bg = bg
+    cell.bold = bold
+    cell.italic = italic
+    cell.width = width
+    cell.continuation = continuation
+    cell.owner_x = owner_x
+end
+
+local function new_blank_cell()
     return {
-        ch = ch or " ",
-        fg = Color.normalize(style.fg),
-        bg = Color.normalize(style.bg),
-        bold = style.bold,
-        italic = style.italic,
+        ch = " ",
+        fg = Color.default,
+        bg = Color.default,
     }
 end
 
@@ -57,7 +75,7 @@ function Canvas.new(width, height)
         cells[y] = {}
 
         for x = 0, width - 1 do
-            cells[y][x] = new_cell()
+            cells[y][x] = new_blank_cell()
         end
     end
 
@@ -72,16 +90,11 @@ end
 -- Blank every cell in place so the canvas can be drawn again without
 -- allocating a new one (Runtime reuses its canvas while the size is unchanged).
 function Canvas:reset()
-    local default = Color.default
-
     for y = 0, self.height - 1 do
         local row = self.cells[y]
 
         for x = 0, self.width - 1 do
-            local cell = row[x]
-            cell.ch, cell.fg, cell.bg = " ", default, default
-            cell.bold, cell.italic, cell.width = nil, nil, nil
-            cell.continuation, cell.owner_x = nil, nil
+            clear_cell(row[x])
         end
     end
 
@@ -90,13 +103,13 @@ function Canvas:reset()
 end
 
 function Canvas:clear_span(x, y)
-    local cell = self.cells[y][x]
+    local row = self.cells[y]
+    local cell = row[x]
     local start_x = cell.owner_x or x
-    local start = self.cells[y][start_x]
-    local width = start.width or 1
+    local width = row[start_x].width or 1
 
     for cell_x = start_x, math.min(self.width - 1, start_x + width - 1) do
-        self.cells[y][cell_x] = new_cell()
+        clear_cell(row[cell_x])
     end
 end
 
@@ -128,14 +141,15 @@ function Canvas:set(x, y, ch, style)
         self:clear_span(x + offset, y)
     end
 
-    self.cells[y][x] = new_cell(ch, style)
-    self.cells[y][x].width = width
+    style = style or {}
+    local fg, bg = Color.normalize(style.fg), Color.normalize(style.bg)
+    local bold, italic = style.bold, style.italic
+    local row = self.cells[y]
+
+    write_cell(row[x], ch, fg, bg, bold, italic, width, nil, nil)
 
     for offset = 1, width - 1 do
-        local continuation = new_cell(" ", style)
-        continuation.continuation = true
-        continuation.owner_x = x
-        self.cells[y][x + offset] = continuation
+        write_cell(row[x + offset], " ", fg, bg, bold, italic, nil, true, x)
     end
 
     return true
@@ -176,12 +190,9 @@ function Canvas:ascii_text(x, y, text, style, max_width)
 
             if cell.continuation or (cell.width and cell.width > 1) then
                 self:clear_span(column, y)
-                cell = row[column]
             end
 
-            cell.ch = text:sub(i, i)
-            cell.fg, cell.bg, cell.bold, cell.italic = fg, bg, bold, italic
-            cell.width = 1
+            write_cell(cell, text:sub(i, i), fg, bg, bold, italic, 1, nil, nil)
         end
     end
 
@@ -220,9 +231,30 @@ function Canvas:text(x, y, text, style, max_width)
 end
 
 function Canvas:fill(rect, style)
-    for y = rect.y, rect.y + rect.height - 1 do
-        for x = rect.x, rect.x + rect.width - 1 do
-            self:set(x, y, " ", style)
+    local x0 = math.max(0, rect.x)
+    local y0 = math.max(0, rect.y)
+    local x1 = math.min(self.width - 1, rect.x + rect.width - 1)
+    local y1 = math.min(self.height - 1, rect.y + rect.height - 1)
+
+    if x0 > x1 or y0 > y1 then
+        return
+    end
+
+    style = style or {}
+    local fg, bg = Color.normalize(style.fg), Color.normalize(style.bg)
+    local bold, italic = style.bold, style.italic
+
+    for y = y0, y1 do
+        local row = self.cells[y]
+
+        for x = x0, x1 do
+            local cell = row[x]
+
+            if cell.continuation or (cell.width and cell.width > 1) then
+                self:clear_span(x, y)
+            end
+
+            write_cell(cell, " ", fg, bg, bold, italic, 1, nil, nil)
         end
     end
 end

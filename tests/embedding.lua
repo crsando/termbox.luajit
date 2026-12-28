@@ -253,6 +253,39 @@ do
     assert(term.presented >= 2, "rendered animation frame: " .. term.presented)
 end
 
+-- Delayed external dispatches arriving after quit()/close() are ignored.
+do
+    local term = fake_terminal()
+    local m = model()
+    local rt = Runtime.new(term, m, { loop = "external", input = "timer" })
+    rt:start()
+    local before_quit = #m.seen
+    rt:quit()
+    assert(rt.state == "closed" and not rt.running)
+    rt:dispatch({ type = "late_tick" })
+    rt:request_frame(0)
+    assert(#m.seen == before_quit, "late dispatch must not reach model after quit")
+end
+
+-- External start() when init immediately quits closes terminal and reports once.
+do
+    local term = fake_terminal()
+    local exits = {}
+    local rt = Runtime.new(term, model(function(_, msg)
+        if msg.type == "init" then
+            return { function(r) r:quit() end }
+        end
+    end), {
+        loop = "external",
+        input = "timer",
+        on_exit = function(r) exits[#exits + 1] = r end,
+    })
+    rt:start()
+    assert(term.closed == 1 and term.presented == 0)
+    assert(#exits == 1 and exits[1] == "quit")
+    assert(rt.state == "closed" and not rt.running)
+end
+
 -- Explicit signals still work in external mode.
 do
     local term = fake_terminal()
