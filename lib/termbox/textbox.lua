@@ -1,6 +1,6 @@
-local Color = require("tui.color")
-local Markdown = require("tui.markdown")
-local Text = require("tui.text")
+local Color = require("termbox.color")
+local Markdown = require("termbox.markdown")
+local Text = require("termbox.text")
 
 local TextBox = {}
 

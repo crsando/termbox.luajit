@@ -1,4 +1,4 @@
-local Text = require("tui.text")
+local Text = require("termbox.text")
 
 local Markdown = {}
 

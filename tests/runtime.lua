@@ -1,6 +1,6 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Runtime = require("tui").Runtime
+local Runtime = require("termbox").Runtime
 
 local function fake_terminal(events)
     local terminal = {
@@ -115,7 +115,7 @@ assert(not pcall(function()
     normal_quit:run()
 end))
 
-local uv = require("tui").uv
+local uv = require("termbox").uv
 local app_timer = uv.new_timer()
 local app_ticks = 0
 app_timer:start(0, 5, function()
@@ -318,7 +318,7 @@ assert(async_terminal.presented_after_tick == 2)
 async_watchdog:close()
 
 -- wait_readable (poll(2)) still works for descriptor checks and reports POLLNVAL.
-local native = require("ltermbox")
+local native = require("termbox_c")
 local probe = assert(uv.pipe({ nonblock = true }, { nonblock = true }))
 local probe_read = probe.read
 assert(native.wait_readable(0, probe_read) == false)

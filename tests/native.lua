@@ -6,7 +6,7 @@ package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 local ffi = require("ffi")
 local bit = require("bit")
 local uv = require("luv")
-local native = require("ltermbox")
+local native = require("termbox_c")
 
 ffi.cdef [[
 int posix_openpt(int flags);
@@ -81,7 +81,7 @@ local function capture(master, fn)
     local reader = uv.new_thread(function(cpath, master_fd, stop_fd, path)
         package.cpath = cpath
         local ffi = require("ffi")
-        local native = require("ltermbox")
+        local native = require("termbox_c")
         ffi.cdef("long read(int fd, void *buf, size_t n);")
         local buf = ffi.new("char[65536]")
         local f = io.open(path, "wb")
@@ -119,7 +119,7 @@ local function type_in(master, s)
 end
 
 -- module must not pollute the global namespace
-assert(_G.ltermbox == nil, "require('ltermbox') must not set _G.ltermbox")
+assert(_G.termbox_c == nil, "require('termbox_c') must not set _G.termbox_c")
 
 -- High fd (>= FD_SETSIZE = 1024): verifies unlimited select on macOS and poll on Linux.
 do
@@ -212,7 +212,7 @@ end
 
 local probe = os.tmpname()
 in_other_state(string.format([[
-    local native = require("ltermbox")
+    local native = require("termbox_c")
     local f = io.open(%q, "w")
     local ok, err = pcall(native.present)
     f:write(tostring(native.owner()), "|", tostring(ok), "|", tostring(err), "|")
@@ -234,10 +234,10 @@ assert(native.owner() == "self", "the other state's __gc must not touch our term
 
 -- Incremental present: unchanged cells are not handed to termbox again.
 do
-    local Terminal = require("tui.terminal")
-    local Canvas = require("tui.canvas")
+    local Terminal = require("termbox.terminal")
+    local Canvas = require("termbox.canvas")
     local term = setmetatable({
-        colors = require("tui.color_encoder").new({ mode = "256", env = {} }),
+        colors = require("termbox.color_encoder").new({ mode = "256", env = {} }),
         closed = false,
     }, Terminal)
     local calls = 0
@@ -342,7 +342,7 @@ do
     local handoff_probe = os.tmpname()
     capture(master, function()
         in_other_state(string.format([[
-            local native = require("ltermbox")
+            local native = require("termbox_c")
             local ok_r, created = native.redirect_stdio(%q)
             local rv = native.init(%q)
             io.stderr:write("from tui vm\n")
@@ -372,7 +372,7 @@ do
     assert(native.init(slave) == 0)
     local hijack_probe = os.tmpname()
     in_other_state(string.format([[
-        local native = require("ltermbox")
+        local native = require("termbox_c")
         local ok_redir = pcall(native.redirect_stdio, %q)
         local f = io.open(%q, "w")
         f:write(tostring(ok_redir))
@@ -389,7 +389,7 @@ do
 
     -- A state that only redirected stdio restores it in __gc when no VM owns the terminal.
     in_other_state(string.format([[
-        local native = require("ltermbox")
+        local native = require("termbox_c")
         assert(native.redirect_stdio(%q))
         io.stderr:write("gc stdio\n")
     ]], log))
@@ -405,7 +405,7 @@ end
 do
     local out = capture(master, function()
         in_other_state(string.format([[
-            local native = require("ltermbox")
+            local native = require("termbox_c")
             assert(native.init(%q) == 0)
             assert(native.watch_input())
             -- no shutdown: the state is closed when the thread ends
@@ -425,7 +425,7 @@ do
     local cf = io.open(child, "w")
     cf:write(string.format([[
         package.cpath = %q
-        local native = require("ltermbox")
+        local native = require("termbox_c")
         assert(native.init(%q) == 0)
         assert(native.watch_input())
         os.exit(0)

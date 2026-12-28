@@ -1,6 +1,10 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Layout = require("tui.layout")
+local termbox = require("termbox")
+local Layout = termbox.Layout
+assert(termbox.Color == require("termbox.color"))
+assert(package.loaded["termbox_c"] == nil, "termbox facade must load termbox_c lazily")
+assert(package.loaded["luv"] == nil, "termbox facade must load luv lazily")
 
 local fixed = Layout.vertical({
     Layout.fixed("first", 2),

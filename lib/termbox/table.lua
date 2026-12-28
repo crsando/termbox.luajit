@@ -13,7 +13,7 @@
 --       rows = list, title = " SHFE ", title_right = " 20 ",
 --   }
 --   t:set_rows(list); t:update(msg); t:view(canvas, rect)
-local Text = require("tui.text")
+local Text = require("termbox.text")
 
 local Table = {}
 Table.__index = Table

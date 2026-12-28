@@ -2,13 +2,13 @@ local ok, utf8 = pcall(require, "lua-utf8")
 
 if not ok then
     error(
-        "tui.text requires luautf8; install it with "
+        "termbox.text requires luautf8; install it with "
             .. "'luarocks --lua-version=5.1 install luautf8'",
         0
     )
 end
 
-local native = require("ltermbox")
+local native = require("termbox_c")
 local Text = {}
 
 local function check_string(value, level)

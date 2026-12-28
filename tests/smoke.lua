@@ -1,9 +1,16 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Canvas = require("tui.canvas")
-local Text = require("tui.text")
-local Color = require("tui.color")
-local Widgets = require("tui.widgets")
+local termbox = require("termbox")
+local Canvas = termbox.Canvas
+local Text = termbox.Text
+local Color = termbox.Color
+local Widgets = termbox.Widgets
+assert(termbox.PromptBox == Widgets.PromptBox)
+assert(termbox.TextBox == Widgets.TextBox)
+assert(termbox.Table == Widgets.Table)
+assert(termbox.core == require("termbox_c"))
+assert(type(termbox.redirect_stdio) == "function")
+assert(type(termbox.restore_stdio) == "function")
 
 local canvas = Canvas.new(40, 8)
 local text_box = Widgets.TextBox.new({ text = "hello\nworld" })

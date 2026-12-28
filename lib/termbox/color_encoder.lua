@@ -1,4 +1,4 @@
-local Color = require("tui.color")
+local Color = require("termbox.color")
 
 local ColorEncoder = {}
 ColorEncoder.__index = ColorEncoder

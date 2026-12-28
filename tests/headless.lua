@@ -2,12 +2,12 @@
 -- ASCII fast path of Canvas:text.
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local tui = require("tui")
-local Runtime, uv = tui.Runtime, tui.uv
-local Headless = require("tui.headless")
-local Canvas = require("tui.canvas")
-local Color = require("tui.color")
-local ColorEncoder = require("tui.color_encoder")
+local termbox = require("termbox")
+local Runtime, uv = termbox.Runtime, termbox.uv
+local Headless = termbox.Headless
+local Canvas = termbox.Canvas
+local Color = termbox.Color
+local ColorEncoder = termbox.ColorEncoder
 
 local function eq(a, b, msg)
     if a ~= b then

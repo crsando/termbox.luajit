@@ -108,10 +108,10 @@ function native.wcwidth()
     return 1
 end
 
-package.loaded.ltermbox = native
+package.loaded.termbox_c = native
 
-local Canvas = require("tui.canvas")
-local Terminal = require("tui.terminal")
+local Canvas = require("termbox.canvas")
+local Terminal = require("termbox.terminal")
 
 local init_ok, init_error = pcall(Terminal.new)
 assert(not init_ok)

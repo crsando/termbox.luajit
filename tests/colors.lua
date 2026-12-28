@@ -1,8 +1,8 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Color = require("tui.color")
-local ColorEncoder = require("tui.color_encoder")
-local native = require("ltermbox")
+local Color = require("termbox.color")
+local ColorEncoder = require("termbox.color_encoder")
+local native = require("termbox_c")
 
 local function encoder(opts)
     opts = opts or {}

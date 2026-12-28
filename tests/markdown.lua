@@ -1,9 +1,9 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Canvas = require("tui.canvas")
-local Color = require("tui.color")
-local Markdown = require("tui.markdown")
-local Widgets = require("tui.widgets")
+local Canvas = require("termbox.canvas")
+local Color = require("termbox.color")
+local Markdown = require("termbox.markdown")
+local Widgets = require("termbox.widgets")
 
 local segments = Markdown.inline("normal *italic* **bold** _again_ __strong__")
 assert(#segments == 8)

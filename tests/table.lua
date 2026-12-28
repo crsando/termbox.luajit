@@ -1,8 +1,8 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Table = require("tui.table")
-local Canvas = require("tui.canvas")
-local Color = require("tui.color")
+local Table = require("termbox.table")
+local Canvas = require("termbox.canvas")
+local Color = require("termbox.color")
 
 local function eq(a, b, msg)
     if a ~= b then

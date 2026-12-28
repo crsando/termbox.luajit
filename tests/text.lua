@@ -1,9 +1,9 @@
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Canvas = require("tui.canvas")
-local Text = require("tui.text")
-local Terminal = require("tui.terminal")
-local native = require("ltermbox")
+local Canvas = require("termbox.canvas")
+local Text = require("termbox.text")
+local Terminal = require("termbox.terminal")
+local native = require("termbox_c")
 
 assert(Text.length("A中│") == 3)
 assert(Text.width("A中│") == 4)

@@ -24,10 +24,11 @@
 
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local Widgets = require("tui.widgets")
-local Layout = require("tui.layout")
-local Runtime = require("tui").Runtime
-local Terminal = require("tui.terminal")
+local termbox = require("termbox")
+local Widgets = termbox.Widgets
+local Layout = termbox.Layout
+local Runtime = termbox.Runtime
+local Terminal = termbox.Terminal
 
 local prompt = Widgets.PromptBox.new({ prompt = "> " })
 local text = Widgets.TextBox.new({

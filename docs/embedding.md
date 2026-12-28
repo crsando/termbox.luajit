@@ -18,7 +18,7 @@ loop、信号、线程池和 fd 1/2 都由别人管理。这次开发中遇到�
 | P3 | 动画（高亮渐隐）没有帧时钟 | Runtime 只在有消息时渲染 | 50ms 定时器一直跑 |
 | P4 | macOS 上输入只能靠轮询或线程池 | kqueue 监听不了 tty；`thread` 模式用 `uv.new_work` 常驻占一个**进程级共享**的线程池线程，还要新建一个 VM | 50ms 定时器里 `poll(0)` |
 | P5 | 进程异常退出时终端停在 raw 模式 | 子 service 被强制停止时不执行 quit；没有任何兜底恢复 | root 在每条退出路径上先关 board |
-| P6 | 两个 VM 可以同时操作终端 | ltermbox.so 在进程内只有一份，termbox 的全局状态被所有 VM 共享 | 靠约定 |
+| P6 | 两个 VM 可以同时操作终端 | termbox_c.so 在进程内只有一份，termbox 的全局状态被所有 VM 共享 | 靠约定 |
 | P7 | 日志、SDK 输出把画面写花 | 它们直接写 fd 1/2，而 fd 2 往往就是这个 tty | 应用自己 dup2 到日志文件 |
 | P8 | 256 色下暗绿变成灰色 | 量化只比距离，暗的饱和色离灰阶更近 | 挑恰好落在色立方上的 RGB |
 | P9 | 每帧全量提交 | `present` 先 `clear` 再逐格 `set_cell` | 无 |
@@ -33,7 +33,7 @@ loop、信号、线程池和 fd 1/2 都由别人管理。这次开发中遇到�
   不占用 libuv 线程池。
 - **终端一定能恢复。** 无论正常 quit、Lua 报错、VM 被强制关闭还是 `os.exit`，
   都要把 tty 恢复原状。
-- **只依赖 fd，不依赖 libuv 的 C 符号。** ltermbox.so 不链接 libuv。所有唤醒都通过
+- **只依赖 fd，不依赖 libuv 的 C 符号。** termbox_c.so 不链接 libuv。所有唤醒都通过
   管道完成，任何 libuv loop 都能用 `uv.new_poll` 监听管道。
 
 ## 3. 设计
@@ -109,7 +109,7 @@ native.unwatch_input()                   -- 停止并 join 线程（shutdown 时
 
 ### 3.4 所有权与自动恢复（P5、P6）
 
-- 每个 VM 第一次 `require "ltermbox"` 时，创建一个 VM 级的 state userdata，
+- 每个 VM 第一次 `require "termbox_c"` 时，创建一个 VM 级的 state userdata，
   作为所有导出函数的 upvalue。检查所有权只需要比较一次指针，`set_cell` 也能负担。
 - `init()` 成功后记录 owner 为当前 VM。其他 VM 调用 `init` 会返回 `TB_ERR_INIT_ALREADY`
   （termbox 原有行为）。其他 VM 调用 `shutdown / clear / present / set_cell / poll / watch_input`
@@ -160,7 +160,7 @@ canvas:to_text()     -- 整个画布，行之间用 "\n" 连接
 
 ### 3.9 Table 组件（P11）
 
-`require "tui.table"`（也可以用 `widgets.Table`）：
+`require "termbox.table"`（也可以用 `termbox.Table`）：
 
 ```lua
 local t = Table.new {
@@ -190,7 +190,7 @@ t:view(canvas, rect)
 
 ### 3.10 Headless Terminal
 
-`require "tui.headless"`：不需要 tty 的 Terminal。它实现了 Runtime 用到的全部接口，
+`require "termbox.headless"`：不需要 tty 的 Terminal。它实现了 Runtime 用到的全部接口，
 包括 watcher 输入，所以 own 和 external 两种 loop 都能直接驱动：
 
 ```lua

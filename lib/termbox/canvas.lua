@@ -1,5 +1,5 @@
-local Color = require("tui.color")
-local Text = require("tui.text")
+local Color = require("termbox.color")
+local Text = require("termbox.text")
 local Canvas = {}
 Canvas.__index = Canvas
 

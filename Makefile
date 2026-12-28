@@ -1,4 +1,4 @@
-.PHONY: all check-deps test check clean run install
+.PHONY: all check-deps test check clean run install uninstall
 
 LUAJIT ?= luajit
 CC ?= cc
@@ -32,15 +32,15 @@ else
 MODULE_LDFLAGS = -shared
 endif
 
-all: ltermbox.so
+all: termbox_c.so
 
-ltermbox.so: src/termbox.c vendor/termbox.h
+termbox_c.so: src/termbox.c vendor/termbox.h
 	$(CC) $(MODULE_CFLAGS) $(CFLAGS) $(LUAJIT_CFLAGS) -Ivendor -o $@ $< $(MODULE_LDFLAGS) $(LDFLAGS)
 
 check-deps:
 	$(LUAJIT) -e 'assert(require("lua-utf8")); assert(require("luv"))'
 
-test: ltermbox.so check-deps
+test: termbox_c.so check-deps
 	$(LUAJIT) tests/dependencies.lua
 	$(LUAJIT) tests/colors.lua
 	$(LUAJIT) tests/text.lua
@@ -55,16 +55,20 @@ test: ltermbox.so check-deps
 	$(LUAJIT) tests/smoke.lua
 
 check:
-	$(MAKE) -B CFLAGS="$(STRICT_CFLAGS)" ltermbox.so
+	$(MAKE) -B CFLAGS="$(STRICT_CFLAGS)" termbox_c.so
 	$(MAKE) test
 
-run: ltermbox.so check-deps
+run: termbox_c.so check-deps
 	$(LUAJIT) examples/prompt.lua
 
-install: ltermbox.so
-	install -d $(DESTDIR)$(LUA_LIBDIR) $(DESTDIR)$(LUA_SHAREDIR)/tui
-	install -m 755 ltermbox.so $(DESTDIR)$(LUA_LIBDIR)/ltermbox.so
-	install -m 644 lib/tui/*.lua $(DESTDIR)$(LUA_SHAREDIR)/tui/
+install: termbox_c.so
+	install -d $(DESTDIR)$(LUA_LIBDIR) $(DESTDIR)$(LUA_SHAREDIR)/termbox
+	install -m 755 termbox_c.so $(DESTDIR)$(LUA_LIBDIR)/termbox_c.so
+	install -m 644 lib/termbox/*.lua $(DESTDIR)$(LUA_SHAREDIR)/termbox/
+
+uninstall:
+	rm -f $(DESTDIR)$(LUA_LIBDIR)/termbox_c.so
+	rm -rf $(DESTDIR)$(LUA_SHAREDIR)/termbox
 
 clean:
-	rm -f ltermbox.so
+	rm -f termbox_c.so ltermbox.so

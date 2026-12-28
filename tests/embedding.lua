@@ -3,11 +3,11 @@
 -- Uses fake terminals; the native side is covered by tests/native.lua.
 package.path = "./lib/?.lua;./lib/?/init.lua;" .. package.path
 
-local tui = require("tui")
-local Runtime, uv = tui.Runtime, tui.uv
-local Canvas = require("tui.canvas")
-local Color = require("tui.color")
-local ColorEncoder = require("tui.color_encoder")
+local termbox = require("termbox")
+local Runtime, uv = termbox.Runtime, termbox.uv
+local Canvas = termbox.Canvas
+local Color = termbox.Color
+local ColorEncoder = termbox.ColorEncoder
 
 local function fake_terminal()
     local t = { closed = 0, presented = 0, events = {} }

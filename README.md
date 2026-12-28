@@ -50,13 +50,15 @@ make check
 `make` 会编译 LuaJIT 原生模块：
 
 ```text
-ltermbox.so
+termbox_c.so
 ```
 
-模块名为 `ltermbox`：
+Lua 统一入口为 `termbox`（懒加载门面，子模块仍可按需 `require("termbox.table")` 等），底层 C 模块名为 `termbox_c`：
 
 ```lua
-local termbox = require("ltermbox")
+local termbox = require("termbox")
+local Terminal = termbox.Terminal
+local Runtime = termbox.Runtime
 ```
 
 Makefile 默认通过 `pkg-config --cflags luajit` 查找 LuaJIT 头文件，也可以手动覆盖：
@@ -65,7 +67,7 @@ Makefile 默认通过 `pkg-config --cflags luajit` 查找 LuaJIT 头文件，也
 make LUAJIT_CFLAGS="-I/opt/homebrew/opt/luajit/include/luajit-2.1"
 ```
 
-`ltermbox.so` 不链接 `libluajit`：macOS 使用 `-bundle -undefined dynamic_lookup`，
+`termbox_c.so` 不链接 `libluajit`：macOS 使用 `-bundle -undefined dynamic_lookup`，
 Linux 使用 `-shared`，Lua C API 符号由加载它的 `luajit` 进程提供。若同时链接
 `libluajit`，静态链接的 `luajit`（例如 Homebrew 版本）进程内会出现两份 VM。
 `-fPIC`、`-bundle`/`-shared` 等必需参数放在 `MODULE_CFLAGS`/`MODULE_LDFLAGS` 中，
@@ -116,34 +118,34 @@ Demo 将 PromptBox 提交视为用户与程序的对话。用户记录以 `>>> `
 ## Binding API
 
 ```lua
-local termbox = require("ltermbox")
-termbox.init()
-termbox.set_output_mode("truecolor")
-termbox.output_mode()
-termbox.has_truecolor()
-termbox.attr_width()
-termbox.wcwidth(codepoint)
-termbox.error_string(error_code)
-termbox.set_mouse_enabled(true)
-termbox.get_fds()                 -- tty_fd, resize_fd
-termbox.wait_readable(timeout_ms, fd, ...)  -- 等待 fd 可读（macOS 用无上限 select，其他平台用 poll）
-termbox.width()
-termbox.height()
-termbox.clear()
-termbox.set_cell(x, y, ch, fg_attr, bg_attr, bold, italic)
-termbox.set_cursor(x, y)
-termbox.hide_cursor()
-termbox.poll(timeout_ms)
-termbox.present()
-termbox.shutdown()                -- 同时停止 watcher、还原 stdio
+local termbox_c = require("termbox_c") -- 或 require("termbox").core
+termbox_c.init()
+termbox_c.set_output_mode("truecolor")
+termbox_c.output_mode()
+termbox_c.has_truecolor()
+termbox_c.attr_width()
+termbox_c.wcwidth(codepoint)
+termbox_c.error_string(error_code)
+termbox_c.set_mouse_enabled(true)
+termbox_c.get_fds()                 -- tty_fd, resize_fd
+termbox_c.wait_readable(timeout_ms, fd, ...)  -- 等待 fd 可读（macOS 用无上限 select，其他平台用 poll）
+termbox_c.width()
+termbox_c.height()
+termbox_c.clear()
+termbox_c.set_cell(x, y, ch, fg_attr, bg_attr, bold, italic)
+termbox_c.set_cursor(x, y)
+termbox_c.hide_cursor()
+termbox_c.poll(timeout_ms)
+termbox_c.present()
+termbox_c.shutdown()                -- 同时停止 watcher、还原 stdio
 
-termbox.init("/dev/ttys003")      -- 可选：指定 tty 路径
-termbox.owner()                   -- "self" | "other" | nil：哪个 Lua state 持有终端
-termbox.watch_input()             -- 启动输入 watcher，返回通知管道的读端
-termbox.input_rearm()             -- 读空事件后调用
-termbox.unwatch_input()
-termbox.redirect_stdio(path)      -- 进程级：fd 1/2 追加写入文件
-termbox.restore_stdio()
+termbox_c.init("/dev/ttys003")      -- 可选：指定 tty 路径
+termbox_c.owner()                   -- "self" | "other" | nil：哪个 Lua state 持有终端
+termbox_c.watch_input()             -- 启动输入 watcher，返回通知管道的读端
+termbox_c.input_rearm()             -- 读空事件后调用
+termbox_c.unwatch_input()
+termbox_c.redirect_stdio(path)      -- 进程级：fd 1/2 追加写入文件（也可直接 termbox.redirect_stdio）
+termbox_c.restore_stdio()
 ```
 
 termbox 的全局状态在进程内只有一份。只有 `init` 成功的 Lua state 可以绘制、读事件和
@@ -175,7 +177,7 @@ model 可以实现 `next_frame(now_ms)`，返回下一帧的延迟（毫秒）�
 ## Table 和 Headless
 
 ```lua
-local Table = require("tui.table")
+local Table = require("termbox").Table
 local t = Table.new({
     columns = {
         { key = "sym", title = "合约", flex = 1, min = 6 },
@@ -187,7 +189,7 @@ local t = Table.new({
 t:view(canvas, rect)          -- 宽度不够时去掉 optional 列；t:update(wheel/scroll 消息) 滚动
 ```
 
-`tui.headless` 是不需要 tty 的 Terminal，可以直接交给 Runtime 驱动，用 `push`、`resize`
+`termbox.Headless`（`require("termbox.headless")`）是不需要 tty 的 Terminal，可以直接交给 Runtime 驱动，用 `push`、`resize`
 注入事件，用 `text()`、`cell(x, y)`、`find()` 检查最后一帧，适合给应用写测试。
 
 `Terminal.new({ color_overrides = { [rgb] = { ["256"] = 22, normal = "green" } } })`
@@ -249,7 +251,7 @@ size 必须是非负整数，flex weight 必须是有限正数。
 框架以 RGB 作为统一颜色模型：
 
 ```lua
-local Color = require("tui").Color
+local Color = require("termbox").Color
 
 local style = {
     fg = Color.rgb(32, 32, 32),
@@ -301,7 +303,7 @@ TUI_COLOR_MODE=truecolor make run
 { type = "mouse", key = ..., x = ..., y = ..., mod = ... }
 ```
 
-`lib/tui/terminal.lua` 将其转换成框架消息：
+`lib/termbox/terminal.lua` 将其转换成框架消息：
 
 ```lua
 { type = "text", text = "中" }
@@ -375,31 +377,32 @@ termbox 动态库。
 ## 目录
 
 ```text
-vendor/termbox.h        termbox single-header
-src/termbox.c           LuaJIT C binding
-ltermbox.so             编译产物
-lib/tui/init.lua        MUV runtime
-lib/tui/canvas.lua      cell canvas
-lib/tui/color.lua       RGB color model
-lib/tui/color_encoder.lua terminal color quantization
-lib/tui/layout.lua      fixed/flex layout
-lib/tui/markdown.lua    controlled Markdown parser
-lib/tui/text.lua        UTF-8 operations and terminal display width
-lib/tui/textbox.lua     TextBox widget
-lib/tui/promptbox.lua   PromptBox widget
-lib/tui/widgets.lua     re-exports TextBox / PromptBox / Table
-lib/tui/terminal.lua    binding adapter
-examples/prompt.lua     demo model
-tests/colors.lua        color model and quantization tests
-tests/dependencies.lua  dependency diagnostic tests
-tests/layout.lua        layout allocation and validation tests
-tests/runtime.lua       runtime lifecycle and cleanup tests
-tests/embedding.lua     external loop, frame scheduling, watcher input
-tests/native.lua        binding on a real pty: ownership, watcher, stdio, restore
-tests/table.lua         Table layout, rendering and scrolling
-tests/headless.lua      headless terminal, color overrides, canvas reuse / fast path
-lib/tui/table.lua       Table widget
-lib/tui/headless.lua    terminal without a tty, for tests
+vendor/termbox.h           termbox single-header
+src/termbox.c              LuaJIT C binding
+termbox_c.so               编译产物
+lib/termbox/init.lua       lazy-loading facade (`require("termbox")`)
+lib/termbox/runtime.lua    MUV runtime
+lib/termbox/canvas.lua     cell canvas
+lib/termbox/color.lua      RGB color model
+lib/termbox/color_encoder.lua terminal color quantization
+lib/termbox/layout.lua     fixed/flex layout
+lib/termbox/markdown.lua   controlled Markdown parser
+lib/termbox/text.lua       UTF-8 operations and terminal display width
+lib/termbox/textbox.lua    TextBox widget
+lib/termbox/promptbox.lua  PromptBox widget
+lib/termbox/widgets.lua    re-exports TextBox / PromptBox / Table
+lib/termbox/terminal.lua   binding adapter
+examples/prompt.lua        demo model
+tests/colors.lua           color model and quantization tests
+tests/dependencies.lua     dependency diagnostic tests
+tests/layout.lua           layout allocation and validation tests
+tests/runtime.lua          runtime lifecycle and cleanup tests
+tests/embedding.lua        external loop, frame scheduling, watcher input
+tests/native.lua           binding on a real pty: ownership, watcher, stdio, restore
+tests/table.lua            Table layout, rendering and scrolling
+tests/headless.lua         headless terminal, color overrides, canvas reuse / fast path
+lib/termbox/table.lua      Table widget
+lib/termbox/headless.lua   terminal without a tty, for tests
 docs/embedding.md       embedding design (service.lua and other host loops)
 docs/design.md          UTF-8, scroll and prompt history design notes
 tests/terminal.lua      terminal adapter error handling tests

@@ -30,7 +30,7 @@
 #include <unistd.h>
 
 /*
- * Process-wide state. ltermbox.so is loaded once per process, so termbox's
+ * Process-wide state. termbox_c.so is loaded once per process, so termbox's
  * globals are shared by every Lua VM that requires it (e.g. several
  * service.lua services). Each VM gets its own state userdata, passed to every
  * exported function as upvalue 1; the VM whose init() succeeded owns the
@@ -1077,7 +1077,7 @@ static void pin_module(void) {
 /* Not under g_lock: another thread may hold it while blocked in tty I/O. */
 static pthread_once_t g_pin_once = PTHREAD_ONCE_INIT;
 
-int luaopen_ltermbox(lua_State *L) {
+int luaopen_termbox_c(lua_State *L) {
     const luaL_Reg *f;
     int state;
 
@@ -1091,7 +1091,7 @@ int luaopen_ltermbox(lua_State *L) {
     lua_setfield(L, -2, "__gc");
     lua_setmetatable(L, state);
     lua_pushvalue(L, state);
-    lua_setfield(L, LUA_REGISTRYINDEX, "ltermbox.state");
+    lua_setfield(L, LUA_REGISTRYINDEX, "termbox.state");
 
     lua_newtable(L);
     for (f = funcs; f->name != NULL; ++f) {

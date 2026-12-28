@@ -1,7 +1,7 @@
 local bit = require("bit")
-local native = require("ltermbox")
-local ColorEncoder = require("tui.color_encoder")
-local Text = require("tui.text")
+local native = require("termbox_c")
+local ColorEncoder = require("termbox.color_encoder")
+local Text = require("termbox.text")
 local Terminal = {}
 Terminal.__index = Terminal
 

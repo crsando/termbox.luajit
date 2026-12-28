@@ -10,8 +10,8 @@
 --   term:cell(x, y)    -- 最后一帧的格子 { ch, fg, bg, bold, italic }，颜色是 RGB
 --   term.frames        -- present 的次数
 local uv = require("luv")
-local ColorEncoder = require("tui.color_encoder")
-local Text = require("tui.text")
+local ColorEncoder = require("termbox.color_encoder")
+local Text = require("termbox.text")
 
 local Headless = {}
 Headless.__index = Headless
